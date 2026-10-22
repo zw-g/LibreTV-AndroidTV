@@ -201,6 +201,45 @@ export const api = {
     return request<DoubanResponse>(`/api/douban?${sp.toString()}`, { signal });
   },
 
+  /** 豆瓣筛选浏览（类型 / 地区 / 年代 / 平台 / 评分 / 排序 + 翻页） */
+  doubanBrowse: (
+    p: {
+      kind: string;
+      genre?: string;
+      region?: string;
+      year?: string;
+      platform?: string;
+      score?: number;
+      sort: string;
+      start: number;
+      count: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const sp = new URLSearchParams({
+      kind: p.kind,
+      genre: p.genre || '',
+      region: p.region || '',
+      year: p.year || '',
+      platform: p.platform || '',
+      score: String(p.score || 0),
+      sort: p.sort,
+      start: String(p.start),
+      count: String(p.count),
+    });
+    return request<{ items: DoubanResponse['items']; total: number; start: number; hasMore: boolean }>(
+      `/api/douban/browse?${sp.toString()}`,
+      { signal }
+    );
+  },
+
+  /** 搜索联想：mode=py 拼音首字母 / 拼音，mode=en 英文片名 → 中文片名 */
+  suggest: (q: string, mode: 'py' | 'en', signal?: AbortSignal) =>
+    request<{ items: { title: string; sub?: string }[] }>(
+      `/api/suggest?q=${encodeURIComponent(q)}&mode=${mode}`,
+      { signal }
+    ),
+
   /** Bangumi 每日放送（免 key），首页推荐的另一数据源 */
   bangumiCalendar: (signal?: AbortSignal) => request<BangumiCalendarResponse>('/api/bangumi/calendar', { signal }),
 

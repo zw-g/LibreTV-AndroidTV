@@ -33,11 +33,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
-        {/* 首屏前同步主题，避免亮暗闪烁 */}
+        {/* 首屏前同步主题，避免亮暗闪烁；电视外壳（UA 带 LibreTV-TV）首屏前就加 tv 类，放大字号不闪 */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})()",
+              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);if(/LibreTV-TV/.test(navigator.userAgent))document.documentElement.classList.add('tv');}catch(e){}})()",
           }}
         />
       </head>

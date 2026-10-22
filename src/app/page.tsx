@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
@@ -16,6 +16,7 @@ import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
+import { SearchPad, TvSearchButton, useIsTv } from '@/components/search-pad';
 
 /**
  * 首页：搜索（URL ?s= 驱动，可后退/分享）+ 豆瓣推荐。
@@ -23,6 +24,9 @@ import { SiteFooter } from '@/components/site-footer';
  */
 /** 搜索结果分批渲染的批大小：一次挂载上千张卡片会明显掉帧 */
 const RESULT_PAGE_SIZE = 60;
+
+/** 从首页推荐点进搜索前的位置：返回首页时滚回原处、焦点回到点过的那张海报 */
+let homeReturn: { y: number; id?: string } | null = null;
 
 export default function HomePage() {
   return (
@@ -49,12 +53,44 @@ function HomeContent() {
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
+  // 换关键词时立刻清掉上一次的流式结果（queryFn 里的清空要等到下一轮才执行，
+  // 中间那一帧会把上一部片的结果当成这次的显示出来）
+  const [streamedFor, setStreamedFor] = useState(urlQuery);
+  if (streamedFor !== urlQuery) {
+    setStreamedFor(urlQuery);
+    setStreamedOutcomes([]);
+  }
   const inputRef = useRef<HTMLInputElement>(null);
+  // 电视：输入框换成「遥控器键盘」（拼音首字母 / 英文联想）
+  const isTv = useIsTv();
+  const [padOpen, setPadOpen] = useState(false);
 
   // URL 驱动搜索：?s= 变化时回填输入框
   useEffect(() => {
     if (urlQuery) setInput(urlQuery);
   }, [urlQuery]);
+
+  // 从搜索结果返回首页：推荐区用缓存同步渲染出来后，立刻滚回原位置并聚焦原海报
+  // （layout effect 先于浏览器绘制和电视层的自动聚焦执行，不会先跳到顶部再跳回来）
+  useLayoutEffect(() => {
+    // 其它历史记录（搜索结果页等）照常交给浏览器恢复滚动（从播放页返回结果列表时保持位置）
+    if (urlQuery) {
+      history.scrollRestoration = 'auto';
+      return;
+    }
+    if (!homeReturn) return;
+    const { y, id } = homeReturn;
+    homeReturn = null;
+    window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior });
+    if (id) {
+      const card = document.querySelector<HTMLElement>(`[data-douban-id="${CSS.escape(id)}"]`);
+      card?.focus({ preventScroll: true });
+    }
+    history.scrollRestoration = 'auto';
+  }, [urlQuery]);
+
+  // 用遥控器键盘搜索后：这次搜索的结果一出来就把焦点放到第一个结果上（用户已经自己按方向键了就不抢）
+  const focusResultsFor = useRef<string | null>(null);
 
   // 源名回显：失败/停用提示里显示友好名称而非裸 key
   const sourceName = (key: string) =>
@@ -119,19 +155,20 @@ function HomeContent() {
   // 最近搜索改为搜索框下拉（聚焦展开、按输入过滤），不再常驻首屏
   const searchHistory = useSearchHistory(input);
 
-  const runSearch = (q: string) => {
+  const runSearch = (q: string): boolean => {
     const query = q.trim().slice(0, 100);
     if (!query) {
       toast('请输入搜索内容', 'info');
       inputRef.current?.focus();
-      return;
+      return false;
     }
     if (selectedSources.length === 0) {
       toast('请先在设置中添加并勾选点播源', 'warning');
-      return;
+      return false;
     }
     router.push(`/?s=${encodeURIComponent(query)}`, { scroll: false });
     searchHistory.record(query);
+    return true;
   };
 
   const pickHistory = (text: string) => {
@@ -162,6 +199,30 @@ function HomeContent() {
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
   const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
   useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  // 往下翻到底前自动渲染下一批（按钮保留作兜底）
+  const resultsEndRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = resultsEndRef.current;
+    if (!el || groups.length <= visibleCount || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setVisibleCount((v) => v + RESULT_PAGE_SIZE);
+      },
+      { rootMargin: '0px 0px 1200px 0px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [groups.length, visibleCount]);
+
+  useEffect(() => {
+    if (!urlQuery || focusResultsFor.current !== urlQuery || groups.length === 0) return;
+    focusResultsFor.current = null;
+    const a = document.activeElement;
+    if (a && a !== document.body && !(a as HTMLElement).hasAttribute('data-tv-search')) return;
+    document
+      .querySelector<HTMLElement>('section[aria-label="搜索结果"] [role="button"][tabindex="0"]')
+      ?.focus({ preventScroll: true });
+  }, [groups.length, urlQuery]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -181,15 +242,16 @@ function HomeContent() {
         )}
 
         {/* 搜索区 */}
-        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : 'mt-8 mb-8')}>
-          {!urlQuery && (
+        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : isTv ? 'mt-1 mb-5' : 'mt-8 mb-8')}>
+          {!urlQuery && !isTv && (
             <header className="text-center mb-6">
               <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
             </header>
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
+          {isTv && <TvSearchButton query={urlQuery} onOpen={() => setPadOpen(true)} />}
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
-          <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">
+          <div ref={searchHistory.containerRef} className={cn('relative w-full max-w-2xl', isTv && 'hidden')}>
             <form
               className="w-full"
               onSubmit={(e) => {
@@ -340,6 +402,7 @@ function HomeContent() {
                     />
                   ))}
                 </div>
+                <div ref={resultsEndRef} className="h-px" aria-hidden />
                 {groups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
                     <button
@@ -367,13 +430,30 @@ function HomeContent() {
         {/* 首页推荐（有搜索时隐藏） */}
         {!urlQuery && (
           <RecommendSection
-            onPick={(title) => {
+            onPick={(title, id) => {
+              const y = window.scrollY;
               setInput(title);
-              runSearch(title);
+              if (!runSearch(title)) return;
+              homeReturn = { y, id };
+              // 返回首页时由上面的 layout effect 自己恢复位置：关掉浏览器对首页这条历史记录的原生滚动恢复，
+              // 否则它记下的是下面滚回顶部后的 0，返回时会把页面平滑拉回顶部
+              history.scrollRestoration = 'manual';
+              window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
             }}
           />
         )}
       </main>
+
+      {padOpen && (
+        <SearchPad
+          onClose={() => setPadOpen(false)}
+          onSearch={(title) => {
+            setPadOpen(false);
+            setInput(title);
+            if (runSearch(title)) focusResultsFor.current = title.trim().slice(0, 100);
+          }}
+        />
+      )}
 
       <SiteFooter />
 

@@ -51,6 +51,10 @@ export interface DoubanItem {
   cover: string;
   rating?: string;
   isTv?: boolean;
+  /** 卡片副标题（如「2026 · 中国大陆」） */
+  subtitle?: string;
+  /** 海报角标（如「更新至13集」） */
+  badge?: string;
 }
 
 export interface SourceSearchOutcome {

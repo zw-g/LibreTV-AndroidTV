@@ -188,3 +188,22 @@ body {
     min-width: 40px !important;
   }
 }
+
+/*
+ * 电视（LibreTV TV 外壳会给 <html> 加 tv 类，页面按 1280 CSS px 宽排版）：整体放大 1.25 倍，
+ * 远距离也看得清。Tailwind 的字号 / 间距都基于 rem，跟着根字号一起放大；
+ * 外壳 tv.css 里写死 px 的几处（body / 标签 / 提示条）在这里改成 rem（:root.tv 优先级更高）。
+ */
+:root.tv {
+  font-size: 20px;
+}
+:root.tv body {
+  font-size: 1rem;
+}
+:root.tv .tag,
+:root.tv .chip {
+  font-size: 0.8125rem;
+}
+:root.tv #tv-hint {
+  font-size: 1rem;
+}

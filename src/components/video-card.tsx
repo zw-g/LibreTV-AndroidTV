@@ -394,7 +394,16 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
 }
 
 /** 豆瓣推荐卡片（无来源徽章，点击直接搜索） */
-export function DoubanCard({ item, onClick }: { item: { title: string; cover: string; rating?: string }; onClick: () => void }) {
+export function DoubanCard({
+  id,
+  item,
+  onClick,
+}: {
+  /** 写到 data-douban-id 上：从搜索结果返回首页时据此把焦点放回这张海报 */
+  id?: string;
+  item: { title: string; cover: string; rating?: string; subtitle?: string; badge?: string };
+  onClick: () => void;
+}) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
@@ -404,6 +413,7 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
     <div
       className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       role="button"
+      data-douban-id={id}
       tabIndex={0}
       onClick={onClick}
       onKeyDown={(e) => {
@@ -436,11 +446,15 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
             ★ {item.rating}
           </span>
         )}
+        {item.badge && (
+          <span className="absolute bottom-1.5 left-1.5 tag bg-black/70 text-white/90">{item.badge}</span>
+        )}
       </div>
       <div className="p-2">
-        <div className="text-xs font-medium text-content truncate" title={item.title}>
+        <div className="text-sm font-medium text-content truncate" title={item.title}>
           {item.title}
         </div>
+        {item.subtitle && <div className="text-xs text-faint truncate mt-0.5">{item.subtitle}</div>}
       </div>
     </div>
   );
