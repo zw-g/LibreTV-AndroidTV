@@ -133,7 +133,9 @@ function HomeContent() {
   );
 
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter],
+    // envReady：预置点播源由 /api/status 下发、不存本地。直接打开 /?s=… 时搜索可能先于它发出，
+    // 只搜到订阅里的源；预置源一到 key 就变，自动用完整的源列表重搜一次
+    queryKey: ['search', urlQuery, selectedKeys, yellowFilter, envSources.length > 0],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);

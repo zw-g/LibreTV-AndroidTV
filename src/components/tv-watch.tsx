@@ -50,6 +50,8 @@ const CHOPPY_SECONDS = 15;
 const CHOPPY_WINDOW_MS = 60_000;
 /** 搜到的新线路攒一小会儿再一起送去测速（一次一个请求，不要十几个） */
 const BATCH_MS = 350;
+/** 一次测速请求最多带几条线路（与 /api/race 的 MAX_ITEMS 一致） */
+const RACE_BATCH = 40;
 /** 选集网格每行几集 */
 const EP_COLS = 10;
 /** 进度条 / 提示条显示多久 */
@@ -405,7 +407,11 @@ export function TvWatch(props: TvWatchProps) {
       setPhase('racing');
     }
 
+    // /api/race 一次最多测 RACE_BATCH 条（服务端 MAX_ITEMS），超出的分几批发，一条都不丢
     const launch = (items: Candidate[]) => {
+      for (let i = 0; i < items.length; i += RACE_BATCH) launchBatch(items.slice(i, i + RACE_BATCH));
+    };
+    const launchBatch = (items: Candidate[]) => {
       if (items.length === 0 || genRef.current !== gen) return;
       setLaunched((n) => n + items.length);
       setStreams((n) => n + 1);
@@ -448,10 +454,13 @@ export function TvWatch(props: TvWatchProps) {
 
       // 从首页搜索结果点进来的：那次搜索（5 分钟缓存）里已经有这部片的所有同名线路，直接用，省掉重搜的几秒
       const isEntry = (h: SearchResultItem) => h.sourceKey === entry.source.key && String(h.vodId) === String(entry.vodId);
+      // 可能有好几份（预置源到达前后各搜过一次）：挑这部片同名线路最多的那份
+      const sameTitle = (list: SearchResultItem[]) => list.filter((h) => normalizeTitle(h.name || '') === norm).length;
       const cached = queryClient
         .getQueriesData<SearchResponse>({ queryKey: ['search'] })
         .map(([, data]) => data?.list)
-        .find((list) => list?.some(isEntry));
+        .filter((list): list is SearchResultItem[] => !!list?.some(isEntry))
+        .sort((a, b) => sameTitle(b) - sameTitle(a))[0];
       let timer: ReturnType<typeof setTimeout> | null = null;
       const entryYear = () =>
         hits.find((h) => h.sourceKey === entry.source.key && String(h.vodId) === String(entry.vodId))?.year;
@@ -497,6 +506,16 @@ export function TvWatch(props: TvWatchProps) {
             }
             if (pendingHits.length > 0 && !timer) timer = setTimeout(flush, BATCH_MS);
           },
+        })
+        .then((res) => {
+          // 服务端 60 秒搜索缓存命中时只回一个 done 事件、没有逐源事件：同名线路要从最终结果里取
+          // （flush 按线路去重，和逐源事件里已经收到的不会重复）
+          if (genRef.current !== gen) return;
+          for (const h of res?.list ?? []) {
+            if (normalizeTitle(h.name || '') !== norm) continue;
+            hits.push(h);
+            pendingHits.push(h);
+          }
         })
         .catch(() => {
           /* 搜索失败：只用点进来的那条 */
