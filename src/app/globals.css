@@ -218,7 +218,8 @@ html.tv.tv-watch .tv-watch-root .art-video-player.tv-full {
   position: absolute !important;
   z-index: auto !important;
 }
-html.tv.tv-watch .tv-watch-root .art-video-player:focus {
+html.tv.tv-watch .art-video-player:focus,
+html.tv.tv-watch .art-video-player.tv-full:focus {
   outline: none !important;
   box-shadow: none !important;
 }

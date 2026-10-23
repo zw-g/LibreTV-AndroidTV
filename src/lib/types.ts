@@ -213,6 +213,66 @@ export interface LivePlaylistResponse {
   groups: string[];
 }
 
+// —— 直播频道库（服务端整理 + 后台测活，见 lib/live-catalog.ts）——
+
+/** 频道库里的一个台：同一个台在各列表里的地址合在一起，按好坏排好序（第一条最好） */
+export interface LiveCatalogChannel {
+  /** 合并键（语言:台名），收藏 / 最近观看用它记，不怕地址变 */
+  id: string;
+  name: string;
+  /** 分类 id */
+  cat: string;
+  /** zh / en / ISO 639-3 */
+  lang: string;
+  logo?: string;
+  /** 分类内的固定顺序（央视按台号、卫视按人气），越小越靠前 */
+  order: number;
+  /** 能播的地址（备用线路），第一条最好 */
+  urls: string[];
+  /** 与 urls 一一对应：能否直连（不能就一开始走本站代理） */
+  direct: boolean[];
+  /** H.265 编码（电视有硬解，电脑浏览器多半放不了） */
+  hevc?: boolean;
+  /** 还没测过（第一次检测跑完之前临时收进来的），排在分类最后 */
+  untested?: boolean;
+}
+
+export interface LiveCatalogCategory {
+  id: string;
+  label: string;
+  section: 'zh' | 'local' | 'en' | 'other';
+  count: number;
+}
+
+export interface LiveCatalogStatus {
+  /** 上次拉列表的时间 */
+  refreshedAt: number;
+  /** 直播源（M3U 列表）个数 / 拉取失败的个数 */
+  sources: number;
+  sourcesFailed: number;
+  /** 列表里的地址总数（去重后、剔除成人等之后） */
+  urls: number;
+  tested: number;
+  untested: number;
+  /** 连续多次播不了、已删掉的地址 */
+  dead: number;
+  /** 频道表里的台数（含第一次检测完成前临时放进来的）/ 其中测过能播的 / 线路数 */
+  channels: number;
+  verified: number;
+  lines: number;
+  /** 正在后台检测 */
+  probing?: { done: number; total: number; startedAt: number };
+}
+
+export interface LiveCatalog {
+  /** 构建时间：客户端据此判断要不要更新本地缓存 */
+  version: number;
+  sections: Array<{ id: LiveCatalogCategory['section']; label: string }>;
+  categories: LiveCatalogCategory[];
+  channels: LiveCatalogChannel[];
+  status: LiveCatalogStatus;
+}
+
 /** 单条节目单条目（XMLTV programme） */
 export interface EpgProgram {
   channelId: string;

@@ -472,7 +472,7 @@ function WatchContent() {
 
 /** 电视壳（WebView 的 UA 带 LibreTV-TV；外壳注入 tv.js 后 <html> 还有 tv 类） */
 function detectTv(): boolean {
-  if (typeof navigator === 'undefined') return false;
+  if (typeof window === 'undefined') return false;
   return /LibreTV-TV/.test(navigator.userAgent) || document.documentElement.classList.contains('tv');
 }
 

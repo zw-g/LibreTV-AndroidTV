@@ -12,3 +12,5 @@ vitest-results.json
 .zcode/
 .codebuddy/
 generated-images/
+# 直播频道库（后台测活结果，运行时生成）
+data/

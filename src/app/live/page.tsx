@@ -16,6 +16,11 @@ const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => 
     </div>
   ),
 });
+// 电视直播页（遥控器专用：服务端频道库 + 全屏播放 + 频道表），只在电视壳里加载
+const TvLive = dynamic(() => import('@/components/tv-live').then((m) => m.TvLive), {
+  ssr: false,
+  loading: () => <div className="fixed inset-0 bg-black" />,
+});
 import { LiveChannelList, type LiveChannelItem } from '@/components/live-channel-list';
 import { LiveEpgPanel } from '@/components/live-epg-panel';
 import { Spinner } from '@/components/states';
@@ -33,9 +38,29 @@ import { SmartImage } from '@/components/smart-image';
 export default function LivePage() {
   return (
     <Suspense>
-      <LiveContent />
+      <LiveRouter />
     </Suspense>
   );
+}
+
+/**
+ * 电视走电视直播页，其余照旧。
+ * 先调 useSearchParams：让这一层只在浏览器里渲染（构建时预渲染到这里就停），
+ * 下面的同步判断不会碰到服务端没有的 document，也不会和服务端 HTML 对不上。
+ */
+function LiveRouter() {
+  useSearchParams();
+  // 同步判断（不用 effect）：电视上第一帧就不去拉几十个 M3U 列表
+  const [isTv] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      (/LibreTV-TV/.test(navigator.userAgent) || document.documentElement.classList.contains('tv'))
+  );
+  const { verified } = useAuth();
+  if (!isTv) return <LiveContent />;
+  // 电视：等访问验证通过再进直播页
+  if (!verified) return <div className="fixed inset-0 bg-black" />;
+  return <TvLive />;
 }
 
 function LiveContent() {

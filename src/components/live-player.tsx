@@ -48,16 +48,26 @@ interface LivePlayerProps {
   /** 上一台/下一台：传入时注册为播放器控制条按钮（全屏内也可操作） */
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
+  /**
+   * 电视模式：只当「画面」用——不建控制条、不画错误遮罩和占位图，
+   * 播不了（含起播超时）交给 onFatal，由电视直播页自动换线路。
+   */
+  tv?: boolean;
+  /** 频道库测过：这条线路能否直连。false 时一开始就走本站代理，省掉直连失败再重试的几秒 */
+  directOk?: boolean;
+  onFatal?: (message: string) => void;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePlayerProps) {
+export function LivePlayer({ url, title, onPrevChannel, onNextChannel, tv = false, directOk, onFatal }: LivePlayerProps) {
+  const fatalRef = useRef(onFatal);
+  fatalRef.current = onFatal;
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
   const hlsRef = useRef<Hls | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mpegtsRef = useRef<any>(null);
-  const [error, setError] = useState('');
+  const [error, setErrorState] = useState('');
   const [hint, setHint] = useState('');
   const [loading, setLoading] = useState(true);
   // 手动重试计数：变化时重建整个播放器实例（比 location.reload() 轻得多）
@@ -88,13 +98,24 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
 
   useEffect(() => {
     if (!containerRef.current || !url) return;
-    setError('');
+    setErrorState('');
     setLoading(true);
     setShowPoster(true);
 
     let playbackStarted = false;
     let disposed = false;
     let destroyed = false;
+    /** 电视模式：播不了交给父级换线路（只报一次）；其它情况照旧显示错误遮罩 */
+    let fatalReported = false;
+    const setError = (message: string) => {
+      if (tv && fatalRef.current) {
+        if (fatalReported || !message) return;
+        fatalReported = true;
+        fatalRef.current(message);
+        return;
+      }
+      setErrorState(message);
+    };
     /** 原生播放注册的 error 监听清理函数（切台/销毁时调用） */
     let nativeCleanup: (() => void) | null = null;
 
@@ -159,6 +180,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
         manifestLoadingRetryDelay: 1000,
         fragLoadingMaxRetry: 4,
         fragLoadingRetryDelay: 800,
+        // 电视：线路是测过的，播放列表 4 秒没回来多半是这会儿堵了，赶紧换下一条线路
+        ...(tv ? { manifestLoadingTimeOut: 4000, manifestLoadingMaxRetry: 1, levelLoadingTimeOut: 4000 } : {}),
       };
       const hls = new Hls(hlsConfig);
       hlsRef.current = hls;
@@ -300,6 +323,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
     const art = new Artplayer({
       container: containerRef.current,
       url,
+      ...(tv ? { pip: false, fullscreen: false, fullscreenWeb: false, airplay: false } : {}),
       // 原生容器统一用 'mp4'（仅用于选择处理函数，实际容器由浏览器嗅探）
       type: engine === 'flv' ? 'flv' : engine === 'native' ? 'mp4' : 'm3u8',
       volume: 0.9,
@@ -319,12 +343,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       playsInline: true,
       airplay: true,
       theme: '#2563eb',
-      controls,
+      controls: tv ? [] : controls,
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
       moreVideoAttr: { playsInline: true },
       customType: {
         m3u8: (video: HTMLVideoElement) => {
-          setupHls(video, url, 'direct');
+          // 频道库测过不能直连（没有跨域许可）：直接走代理，省掉直连失败再回退的几秒
+          if (directOk === false) setupHls(video, proxyUrl(url), 'proxy');
+          else setupHls(video, url, 'direct');
         },
         flv: (video: HTMLVideoElement) => {
           void setupFlv(video, url, true);
@@ -345,11 +371,15 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       playbackStarted = true;
       setLoading(false);
       setShowPoster(false);
-      setError('');
+      setErrorState('');
     });
     art.on('video:error', () => {
-      // mpegts 走自身 ERROR 事件；这里兜底其它未知错误
-      if (!mpegtsRef.current) setError('视频播放失败，请尝试其他频道');
+      // mpegts 走自身 ERROR 事件；这里兜底其它未知错误。
+      // HLS 直连失败时 <video> 也会冒一次 error，但 hls.js 马上会改走代理重试：
+      // 电视模式下这时候报「播不了」会把还能播的线路换掉，所以只在没有 hls 实例（原生播放）时才算
+      if (mpegtsRef.current) return;
+      if (tv && hlsRef.current) return;
+      setError('视频播放失败，请尝试其他频道');
     });
     art.on('ready', () => {
       // 直播隐藏进度条（ArtPlayer 无原生 isLive 开关）
@@ -359,12 +389,12 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       } catch { /* 忽略 */ }
     });
 
-    // 15s 内未起播则提示
+    // 15s 内未起播则提示（电视：8 秒没出画面就换下一条线路——一个台平均有好几条，换比等快）
     const startTimer = setTimeout(() => {
       if (!playbackStarted && !disposed && !destroyed) {
         setError('频道加载超时，可能该源已失效，请尝试其他频道');
       }
-    }, 15000);
+    }, tv ? 8_000 : 15000);
 
     return () => {
       disposed = true;
@@ -378,13 +408,13 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       destroyed = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, retryNonce, onPrevChannel, onNextChannel]);
+  }, [url, retryNonce, onPrevChannel, onNextChannel, tv, directOk]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className={tv ? 'tv-player relative w-full h-full' : 'relative w-full h-full'}>
       <div ref={containerRef} className="w-full h-full" />
       {/* 起播前的品牌占位图 */}
-      {showPoster && !error && (
+      {showPoster && !error && !tv && (
         <div
           className="absolute inset-0 bg-black pointer-events-none"
           style={{
@@ -396,14 +426,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
         />
       )}
       {/* LIVE 呼吸标识 */}
-      {!error && (
+      {!error && !tv && (
         <div className="absolute top-3 right-3 flex items-center gap-1.5 bg-black/60 px-2 py-1 rounded-full pointer-events-none">
           <span className="live-dot" />
           <span className="text-[10px] font-semibold text-white tracking-wider">LIVE</span>
         </div>
       )}
-      {/* 换台 OSD：频道名（全屏内同样可见） */}
-      {osdTitle && !error && (
+      {/* 换台 OSD：频道名（全屏内同样可见；电视页自己画信息条） */}
+      {osdTitle && !error && !tv && (
         <div className="absolute top-3 left-3 flex items-center max-w-[70%] bg-black/60 px-3 py-1.5 rounded-full pointer-events-none animate-fade-in">
           <span className="text-sm font-medium text-white truncate">{osdTitle}</span>
         </div>
@@ -420,7 +450,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
             className="btn-ghost text-xs !bg-white/10 !text-white !border-white/20"
             onClick={() => {
               // 重建播放器实例即可，无需整页刷新
-              setError('');
+              setErrorState('');
               setHint('');
               setRetryNonce((n) => n + 1);
             }}
