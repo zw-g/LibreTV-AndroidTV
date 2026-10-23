@@ -142,6 +142,8 @@ export interface TvWatchProps {
   episodes: string[];
   /** 地址栏 position 参数（从观看记录进来时带着） */
   positionParam: number;
+  /** 入口线路是系统挑的（从搜索结果直接播）：自动挑线时不偏向它 */
+  autoPick?: boolean;
   adFilter: boolean;
   autoplayNext: boolean;
   /** 换到某条线路：更新地址栏（观看记录 / 进度 / 选集都跟着这条线路走） */
@@ -223,8 +225,8 @@ export function TvWatch(props: TvWatchProps) {
   const retryRef = useRef(false);
   const candidatesRef = useRef<{ title: string; map: Map<string, Candidate> }>({ title: '', map: new Map() });
   const genRef = useRef(0);
-  /** 用户点进来的那条线路：自动挑线时差不多就用它 */
-  const favorRef = useRef(lineKey(props.entrySource.key, props.entryVodId));
+  /** 用户点进来的那条线路：自动挑线时差不多就用它（入口是系统挑的就不偏向） */
+  const favorRef = useRef(props.autoPick ? '' : lineKey(props.entrySource.key, props.entryVodId));
 
   // —— 播放状态 ——
   const [line, setLine] = useState<Line | null>(null);
@@ -367,7 +369,7 @@ export function TvWatch(props: TvWatchProps) {
 
     const cands = candidatesRef.current;
     const sameShow = cands.title === norm && cands.map.size > 0;
-    if (!sameShow) favorRef.current = lineKey(pr.entrySource.key, pr.entryVodId);
+    if (!sameShow) favorRef.current = pr.autoPick ? '' : lineKey(pr.entrySource.key, pr.entryVodId);
 
     // 换集：正在用的线路有这一集就直接播（它刚证明过能播），后台照常测所有线路，备着失败时用
     const cur = lineRef.current;
@@ -375,6 +377,21 @@ export function TvWatch(props: TvWatchProps) {
       cur && cur.source.key === pr.entrySource.key && cur.vodId === pr.entryVodId ? pr.episodes[index] : undefined;
     if (sameShow && cur && epUrl && !isRetry) {
       const next: Line = { ...cur, url: epUrl };
+      // 这条线路刚证明过能播：先把它列进本集的线路表（真实测速结果到了再覆盖），
+      // 换集后马上按 ↑ 也能看到「正在播放」、焦点落在它上面
+      const known: RaceResult = {
+        sourceKey: cur.source.key,
+        vodId: cur.vodId,
+        ok: true,
+        height: cur.height,
+        ms: cur.ms,
+        url: epUrl,
+        cors: cur.cors,
+        index,
+        episodes: pr.episodes.length || undefined,
+      };
+      resultsRef.current = { [cur.key]: known };
+      setResults(resultsRef.current);
       resumeRef.current = 0;
       lineRef.current = next;
       setLine(next);

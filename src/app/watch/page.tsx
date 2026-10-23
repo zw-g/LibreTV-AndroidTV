@@ -288,6 +288,7 @@ function WatchContent() {
         index={currentIndex}
         episodes={episodes}
         positionParam={parseInt(searchParams.get('position') || '0', 10) || 0}
+        autoPick={searchParams.get('auto') === '1'}
         adFilter={store.adFilter}
         autoplayNext={store.autoplayNext}
         onSelectLine={tvSelectLine}

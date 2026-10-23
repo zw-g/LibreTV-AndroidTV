@@ -6,12 +6,15 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { DetailModal } from '@/components/detail-modal';
-import { AggregatedCard, aggregateResults } from '@/components/video-card';
-import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
+import { AggregatedCard, aggregateResults, type AggregatedGroup } from '@/components/video-card';
+import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled, readQualities } from '@/lib/store';
+import { addSearchHistory, db } from '@/lib/db';
+import { normalizeTitle } from '@/lib/cms-parser';
+import { qualityKey } from '@/lib/quality';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
-import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { buildWatchUrl, cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -27,6 +30,9 @@ const RESULT_PAGE_SIZE = 60;
 
 /** 从首页推荐点进搜索前的位置：返回首页时滚回原处、焦点回到点过的那张海报 */
 let homeReturn: { y: number; id?: string } | null = null;
+
+/** 电视：从搜索结果直接进了播放页，返回时把焦点放回点过的那张卡片 */
+let resultReturn: { query: string; key: string; name: string; year?: string; at: number } | null = null;
 
 export default function HomePage() {
   return (
@@ -195,10 +201,91 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
+  // 分批渲染：新一次搜索（groups 变化）时重置回首批。
+  // 挂载那次不重置：从播放页返回时要保住「点过的卡片在第几批」，见下面的焦点恢复
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
   const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  const seenGroups = useRef(groups);
+  useEffect(() => {
+    if (seenGroups.current === groups) return;
+    seenGroups.current = groups;
+    setVisibleCount(RESULT_PAGE_SIZE);
+  }, [groups]);
+
+  // 电视：从播放页返回搜索结果时，焦点回到刚才点的那张卡片（不用重新找）
+  useLayoutEffect(() => {
+    const r = resultReturn;
+    if (!r) return;
+    if (r.query !== urlQuery || Date.now() - r.at > 6 * 3600_000) {
+      resultReturn = null;
+      return;
+    }
+    if (groups.length === 0) return;
+    let at = groups.findIndex((g) => g.key === r.key);
+    if (at < 0) at = groups.findIndex((g) => g.name === r.name && g.year === r.year);
+    if (at < 0) {
+      if (!isSearching) resultReturn = null;
+      return;
+    }
+    if (at >= visibleCount) {
+      setVisibleCount(Math.ceil((at + 1) / RESULT_PAGE_SIZE) * RESULT_PAGE_SIZE);
+      return;
+    }
+    const el = document.querySelector<HTMLElement>(`[data-group-key="${CSS.escape(groups[at].key)}"]`);
+    if (!el) return;
+    resultReturn = null;
+    el.focus({ preventScroll: true });
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+    }
+  }, [urlQuery, groups, visibleCount, isSearching]);
+
+  /**
+   * 电视：点结果卡片直接播放，不再让人挑来源——播放页会把这部片的所有来源同时测速，自动挑最快最清楚的。
+   * 看过的接着看：观看记录里有这部片，就打开上次那一集（上次那集看完了就下一集），位置由播放页恢复。
+   */
+  const playGroup = async (group: AggregatedGroup) => {
+    const items = group.items;
+    if (items.length === 0) return;
+    // 入口线路只是个起点（播放页会重新挑）：优先上次播成功、画质最高的那条
+    const q = readQualities(items.map((i) => ({ sourceKey: i.sourceKey, vodId: String(i.vodId) })));
+    const heightOf = (i: SearchResultItem) => {
+      const e = q[qualityKey(i.sourceKey, String(i.vodId))];
+      return e && !e.error ? (e.height ?? 0) : -1;
+    };
+    let entry = items.reduce((best, i) => (heightOf(i) > heightOf(best) ? i : best), items[0]);
+    let index = 0;
+    try {
+      const ids = new Set(items.map((i) => `${i.sourceKey}_${i.vodId}`));
+      // 同名的另一部（翻拍 / 不同年份）也在结果里时，只认来源完全对得上的记录
+      const nameUnique = groups.filter((g) => normalizeTitle(g.name) === normalizeTitle(group.name)).length === 1;
+      const norm = normalizeTitle(group.name);
+      const last = (await db.history.toArray())
+        .filter((h) => ids.has(h.id) || (nameUnique && normalizeTitle(h.title) === norm))
+        .sort((a, b) => b.timestamp - a.timestamp)[0];
+      if (last) {
+        index = Math.max(0, last.episodeIndex || 0);
+        const finished = last.duration > 0 && last.playbackPosition >= last.duration - 60;
+        if (finished && last.totalEpisodes > index + 1) index += 1;
+        const same = items.find((i) => i.sourceKey === last.sourceKey && String(i.vodId) === String(last.vodId));
+        if (same) entry = same;
+      }
+    } catch {
+      /* 观看记录读不到：从第 1 集开始 */
+    }
+    addSearchHistory(group.name).catch(() => {});
+    resultReturn = { query: urlQuery, key: group.key, name: group.name, year: group.year, at: Date.now() };
+    router.push(
+      buildWatchUrl({
+        sourceKey: entry.sourceKey,
+        vodId: String(entry.vodId),
+        index,
+        title: group.name,
+        sourceUrl: entry.sourceUrl,
+      }) + '&auto=1'
+    );
+  };
   // 往下翻到底前自动渲染下一批（按钮保留作兜底）
   const resultsEndRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -399,6 +486,7 @@ function HomeContent() {
                       group={group}
                       sources={selectedSources}
                       onOpen={(item) => setDetailItem(item)}
+                      onPlay={isTv ? (g) => void playGroup(g) : undefined}
                     />
                   ))}
                 </div>

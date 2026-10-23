@@ -69,15 +69,18 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
 /**
  * 聚合影片卡片：
  * - 单源：点击直接打开该源详情（与旧体验一致）；
- * - 多源：显示「N 个来源」徽章，点击展开各源列表，选择具体源后打开详情。
+ * - 多源：显示「N 个来源」徽章，点击展开各源列表，选择具体源后打开详情；
+ * - 传了 onPlay（电视）：不展开、不弹详情，点了直接播放——线路由播放页同时测速自动挑。
  */
 export function AggregatedCard({
   group,
   onOpen,
+  onPlay,
   sources,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem) => void;
+  onPlay?: (group: AggregatedGroup) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
 }) {
@@ -109,6 +112,10 @@ export function AggregatedCard({
   }, [multi, inView, group.key]);
 
   const activate = () => {
+    if (onPlay) {
+      onPlay(group);
+      return;
+    }
     if (multi) {
       const next = !expanded;
       setExpanded(next);
@@ -152,7 +159,8 @@ export function AggregatedCard({
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
         tabIndex={0}
-        aria-expanded={multi ? expanded : undefined}
+        aria-expanded={multi && !onPlay ? expanded : undefined}
+        data-group-key={group.key}
         onClick={activate}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -230,22 +238,29 @@ export function AggregatedCard({
                     {progress.best}
                   </span>
                 )}
-                <svg
-                  className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
+                {onPlay ? (
+                  // 电视：点了直接播（自动选线路），不展开来源列表
+                  <svg className="w-4 h-4 text-accent" fill="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                ) : (
+                  <svg
+                    className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                    aria-hidden
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                )}
               </span>
             )}
           </div>
         </div>
       </div>
 
-      {multi && expanded && (
+      {multi && expanded && !onPlay && (
         <div className="border-t border-line p-2.5 animate-fade-in">
           <div className="flex items-baseline justify-between gap-2 mb-1.5">
             <p className="text-[10px] text-faint">
