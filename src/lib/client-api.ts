@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, RaceItem, RaceResult } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -247,6 +247,36 @@ export const api = {
   hotList: (id: string, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ id });
     return request<DoubanResponse>(`/api/hot-list?${sp.toString()}`, { signal });
+  },
+
+  /**
+   * 抢线（NDJSON 流）：同一部片的所有线路同时测起播速度，测完一条回调一条。
+   * 服务端与电视同一出口 IP，「地区限制 / 资源失效 / 超时」的结论与电视上播放一致。
+   */
+  raceStream: async (
+    items: RaceItem[],
+    index: number,
+    onResult: (result: RaceResult) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    let res: Response;
+    try {
+      res = await fetch('/api/race', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items, index }),
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError('测速请求没能送达服务器', 0);
+    }
+    throwForAuthStatus(res);
+    if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
+    await consumeNdjson<RaceResult | { ping: true }>(res, (event) => {
+      if ('ping' in event) return;
+      onResult(event);
+    });
   },
 
   /** 换源：按标题跨源搜索并取详情，附带接口耗时（测速）；支持 signal 以便关闭弹窗时中止在途请求 */

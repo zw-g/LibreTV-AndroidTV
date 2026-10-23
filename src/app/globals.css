@@ -207,3 +207,32 @@ body {
 :root.tv #tv-hint {
   font-size: 1rem;
 }
+
+/*
+ * 电视播放页（tv-watch.tsx）：画面常驻全屏，进度条 / 选集 / 线路都由页面自己画。
+ * 外壳 tv.js 进播放页会把播放器设成「网页全屏」（.tv-full：fixed + 极大 z-index），
+ * 会盖住选集 / 线路面板，这里压回播放页容器里；ArtPlayer 自带的控制栏 / 遮罩 / 提示一律不显示，
+ * 外壳那句「返回 退出全屏」的提示也不再适用。
+ */
+html.tv.tv-watch .tv-watch-root .art-video-player.tv-full {
+  position: absolute !important;
+  z-index: auto !important;
+}
+html.tv.tv-watch .tv-watch-root .art-video-player:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+html.tv-watch #tv-hint {
+  display: none !important;
+}
+.tv-player .art-bottom,
+.tv-player .art-mask,
+.tv-player .art-loading,
+.tv-player .art-notice,
+.tv-player .art-contextmenus,
+.tv-player .art-info {
+  display: none !important;
+}
+.tv-panel-scroll {
+  scrollbar-width: none;
+}

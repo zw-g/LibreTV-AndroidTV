@@ -15,6 +15,11 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
     </div>
   ),
 });
+// 电视播放页（遥控器专用：常驻全屏 + 抢线），只在电视壳里加载
+const TvWatch = dynamic(() => import('@/components/tv-watch').then((m) => m.TvWatch), {
+  ssr: false,
+  loading: () => <div className="fixed inset-0 bg-black" />,
+});
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { enqueueDownload } from '@/components/download-manager';
@@ -30,6 +35,8 @@ import {
   upsertHistory,
   db,
 } from '@/lib/db';
+import { normalizeTitle } from '@/lib/cms-parser';
+import type { SourceConfig } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 /**
@@ -50,6 +57,10 @@ function WatchContent() {
   const router = useRouter();
   const store = useAppStore();
   const { verified } = useAuth();
+  // 同步判断（不用 effect）：电视上第一帧就不画桌面版播放器，免得白白起播一次
+  const [isTv] = useState(detectTv);
+  // 电视：线路是自动挑的，只给真正播起来的那条线路记观看记录（源:影片:集）
+  const [tvPlayingKey, setTvPlayingKey] = useState('');
 
   const sourceKey = searchParams.get('source') || '';
   const vodId = searchParams.get('id') || '';
@@ -113,7 +124,9 @@ function WatchContent() {
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
     if (!verified || !sourceKey || !currentUrl) return;
+    if (isTv && tvPlayingKey !== `${sourceKey}:${vodId}:${currentIndex}`) return;
     const timer = setTimeout(() => {
+      const historyId = `${sourceKey}_${vodId || currentUrl}`;
       upsertHistory({
         sourceKey,
         sourceUrl: source?.url,
@@ -125,11 +138,18 @@ function WatchContent() {
         playbackPosition: 0,
         duration: 0,
         timestamp: Date.now(),
-      }).catch(() => {});
-    }, 2000);
+      })
+        .then(() => {
+          if (!isTv) return;
+          // 电视上同一部片会自动换线路：观看记录按片名只留一条（在播的这条）
+          const norm = normalizeTitle(videoTitle);
+          return db.history.filter((h) => h.id !== historyId && normalizeTitle(h.title) === norm).delete();
+        })
+        .catch(() => {});
+    }, isTv ? 0 : 2000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [verified, sourceKey, vodId, currentIndex, videoTitle, currentUrl]);
+  }, [verified, sourceKey, vodId, currentIndex, videoTitle, currentUrl, tvPlayingKey]);
 
   // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
   const handleProgress = useCallback(
@@ -171,6 +191,61 @@ function WatchContent() {
     return () => document.removeEventListener('keydown', handler);
   }, [currentIndex, episodes.length, goEpisode]);
 
+  // —— 电视播放页的回调 ——
+  // 换线路：地址栏跟着当前线路走（观看记录 / 进度 / 选集都记在实际在播的那条上）
+  const tvSelectLine = (s: SourceConfig, id: string, i: number) => {
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.set('source', s.key);
+    sp.set('id', id);
+    sp.set('index', String(i));
+    sp.delete('url');
+    sp.delete('position');
+    // 内置 / 已添加的源按 key 就能找到；临时源（分享链接带进来的）要把地址一起带上
+    if (resolveSource(store, s.key)) {
+      sp.delete('sourceUrl');
+      sp.delete('detail');
+    } else {
+      sp.set('sourceUrl', s.url);
+      if (s.detail) sp.set('detail', s.detail);
+      else sp.delete('detail');
+    }
+    router.replace(`/watch?${sp.toString()}`, { scroll: false });
+  };
+  const tvEpisode = (i: number) => {
+    const sp = new URLSearchParams(searchParams.toString());
+    sp.set('index', String(i));
+    if (episodes[i]) sp.set('url', episodes[i]);
+    else sp.delete('url');
+    sp.delete('position');
+    router.replace(`/watch?${sp.toString()}`, { scroll: false });
+  };
+  const tvEnded = () => {
+    if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    const total = episodes.length;
+    if (store.autoplayNext && total > 0 && currentIndex < total - 1) {
+      if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
+      autoNextTimer.current = setTimeout(() => tvEpisode(currentIndex + 1), 800);
+    }
+  };
+  const tvQuality = (height: number) => {
+    if (!sourceKey || !vodId) return;
+    useAppStore.getState().setQuality({
+      [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
+    });
+  };
+  const tvSavedPosition = async () => {
+    if (!vodId) return 0;
+    const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
+    return entry?.position ?? 0;
+  };
+  const tvStarted = () => {
+    setTvPlayingKey(`${sourceKey}:${vodId}:${currentIndex}`);
+  };
+  const tvExit = () => {
+    if (window.history.length > 1) router.back();
+    else router.push('/');
+  };
+
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
   if (!verified) {
@@ -192,6 +267,38 @@ function WatchContent() {
           <Link href="/" className="btn-primary">返回首页</Link>
         </div>
       </div>
+    );
+  }
+
+  // 电视：一进来就是全屏画面，选集 / 换线路都是盖在画面上的面板；多条线路同时测速，自动挑快的
+  if (isTv && vodId) {
+    const tvTitle = titleParam || detailQuery.data?.videoInfo?.title;
+    if (!tvTitle) {
+      return (
+        <div className="fixed inset-0 flex items-center justify-center bg-black">
+          {detailQuery.isError ? <p className="text-lg text-white/70">视频加载失败，按返回键回去换一个</p> : <Spinner size="lg" />}
+        </div>
+      );
+    }
+    return (
+      <TvWatch
+        title={tvTitle}
+        entrySource={source}
+        entryVodId={vodId}
+        index={currentIndex}
+        episodes={episodes}
+        positionParam={parseInt(searchParams.get('position') || '0', 10) || 0}
+        adFilter={store.adFilter}
+        autoplayNext={store.autoplayNext}
+        onSelectLine={tvSelectLine}
+        onEpisode={tvEpisode}
+        onProgress={handleProgress}
+        onEnded={tvEnded}
+        onQuality={tvQuality}
+        getSavedPosition={tvSavedPosition}
+        onStarted={tvStarted}
+        onExit={tvExit}
+      />
     );
   }
 
@@ -360,6 +467,12 @@ function WatchContent() {
       )}
     </div>
   );
+}
+
+/** 电视壳（WebView 的 UA 带 LibreTV-TV；外壳注入 tv.js 后 <html> 还有 tv 类） */
+function detectTv(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /LibreTV-TV/.test(navigator.userAgent) || document.documentElement.classList.contains('tv');
 }
 
 /** 集数按钮：激活时自动滚动进可视区（长剧列表） */

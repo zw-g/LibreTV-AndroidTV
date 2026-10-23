@@ -102,6 +102,41 @@ export interface QualityProbeResult {
   error?: string;
 }
 
+// —— 抢线（同一部片的多条线路同时测起播速度） ——
+
+/** 抢线条目：源配置 + 影片 ID（与画质探测同构） */
+export type RaceItem = QualityProbeItem;
+
+/**
+ * 单条线路的测速结论（/api/race，NDJSON 逐条推送）。
+ * 「起播耗时」是从开始测到首个分片的首字节到达：详情 → 播放列表 →（子列表）→（密钥）→ 首分片，
+ * 和播放器真正起播要走的路一样。
+ */
+export interface RaceResult {
+  sourceKey: string;
+  vodId: string;
+  ok: boolean;
+  /** 起播耗时（毫秒） */
+  ms?: number;
+  /** 首分片实测下载速度（kbps） */
+  kbps?: number;
+  /** 码流码率估算（kbps）：首分片大小 / 时长；拿不到 Content-Length 时缺失 */
+  bitrate?: number;
+  /** 视频高度（像素）：master playlist 的 RESOLUTION，或从首分片里解析 */
+  height?: number;
+  /** 该线路的总集数 */
+  episodes?: number;
+  /** 实际测的是第几集（越界时被夹到最后一集） */
+  index?: number;
+  /** 被测那一集的播放地址：切到这条线时可直接起播，不必等详情接口 */
+  url?: string;
+  /** 浏览器能否直连（每一跳都带了允许本站的跨域头）；false 时播放器直接走本站代理，省掉直连失败的重试 */
+  cors?: boolean;
+  /** 失败原因（给人看的短句：地区限制 / 资源失效 / 超时 / 连不上…） */
+  error?: string;
+  reason?: 'geo' | 'forbidden' | 'notfound' | 'server' | 'http' | 'timeout' | 'network' | 'invalid' | 'nores' | 'key';
+}
+
 // —— API 响应结构 ——
 
 export interface SearchResponse {

@@ -131,7 +131,7 @@ export function parseMediaPlaylist(text: string): MediaPlaylistInfo {
 }
 
 /** HLS 规定未显式给 IV 时用媒体序列号作大端 128 位 IV */
-function defaultIv(sequence: number): Uint8Array {
+export function defaultIv(sequence: number): Uint8Array {
   const iv = new Uint8Array(16);
   const seq = sequence >>> 0;
   iv[12] = (seq >>> 24) & 0xff;
@@ -168,7 +168,7 @@ async function readBytesPrefix(res: Response, maxBytes: number): Promise<Uint8Ar
 }
 
 /** 只读取响应体前 maxBytes 字符（m3u8 用） */
-async function readTextPrefix(res: Response, maxBytes: number): Promise<string> {
+export async function readTextPrefix(res: Response, maxBytes: number): Promise<string> {
   if (!res.body) return res.text();
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -205,7 +205,7 @@ function probeHeaders(source: SourceConfig): Record<string, string> {
   };
 }
 
-function resolveUrl(base: string, ref: string): string | undefined {
+export function resolveUrl(base: string, ref: string): string | undefined {
   try {
     return new URL(ref, base).toString();
   } catch {

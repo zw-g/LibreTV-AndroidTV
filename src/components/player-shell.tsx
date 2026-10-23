@@ -57,6 +57,15 @@ interface PlayerShellProps {
   onNextEpisode?: () => void;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
+  /**
+   * 电视模式：播放页自己画遥控器界面（进度条 / 选集 / 线路），这里只当「纯画面」用——
+   * 不建 ArtPlayer 控制栏、不挂键盘快捷键、不画错误遮罩（失败交给 onFail 自动换线路）。
+   */
+  tv?: boolean;
+  /** 拿到 / 释放 <video> 元素（电视页据此读进度、监听卡顿） */
+  onVideo?: (video: HTMLVideoElement | null) => void;
+  /** 这条线路播不了（重试耗尽 / 格式错误）：电视页据此自动换下一条线路 */
+  onFail?: (reason: string) => void;
 }
 
 export function PlayerShell({
@@ -77,6 +86,9 @@ export function PlayerShell({
   onNextEpisode,
   hasPrevEpisode,
   hasNextEpisode,
+  tv = false,
+  onVideo,
+  onFail,
 }: PlayerShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -92,12 +104,21 @@ export function PlayerShell({
   const propsRef = useRef({
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, tv, onVideo, onFail,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, tv, onVideo, onFail,
+  };
+
+  /** 直连失败改走代理时要接着播的位置（重新挂 MediaSource 会把进度清零） */
+  const fallbackResumeRef = useRef<number | null>(null);
+
+  /** 播放失败的出口：电视模式交给父级换线路，其它情况照旧显示错误遮罩 */
+  const fail = (message: string) => {
+    if (propsRef.current.tv && propsRef.current.onFail) propsRef.current.onFail(message);
+    else setError(message);
   };
 
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
@@ -203,7 +224,9 @@ export function PlayerShell({
 
       restoreInFlight = true;
       try {
-        const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
+        const pending = fallbackResumeRef.current;
+        fallbackResumeRef.current = null;
+        const saved = pending ?? (await propsRef.current.getRestorePosition?.()) ?? 0;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
         if (saved > 10 && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
@@ -273,6 +296,11 @@ export function PlayerShell({
             (decision.attempt >= 2 || data.details === 'manifestLoadError')
           ) {
             showHint('直连失败，改用代理重试...');
+            // 已经播了一段：换成代理后从当前位置接着播（重新挂 MediaSource 会回到 0）
+            if (playbackStartedRef.current && video.currentTime > 10) {
+              fallbackResumeRef.current = video.currentTime;
+              restoredRef.current = false;
+            }
             setupHls(video, `/api/proxy?url=${encodeURIComponent(mediaUrl)}`, false);
             return;
           }
@@ -290,7 +318,9 @@ export function PlayerShell({
           // 覆盖播放开始后的场景：起播失败走 setError 遮罩；
           // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError）
           const message = `${describeHlsError(data.type, data.details)}：${decision.reason}`;
-          if (playbackStartedRef.current) {
+          if (propsRef.current.tv && propsRef.current.onFail) {
+            propsRef.current.onFail(message);
+          } else if (playbackStartedRef.current) {
             showHint(message);
             propsRef.current.onRequestSwitchSource?.(decision.reason);
           } else {
@@ -305,6 +335,7 @@ export function PlayerShell({
   /** 换集：重置每集状态并切换到新 HLS 源（不重建 ArtPlayer）。 */
   const loadEpisode = (targetUrl: string) => {
     if (!targetUrl) return;
+    fallbackResumeRef.current = null;
     mediaHealthyRef.current = true;
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
@@ -340,31 +371,33 @@ export function PlayerShell({
 
     let lastSave = 0;
 
+    const tvMode = propsRef.current.tv === true;
     const art = new Artplayer({
       container: containerRef.current,
       url: initialUrl,
       type: 'm3u8',
       volume: 0.8,
       autoplay: true,
-      pip: true,
-      autoMini: true,
-      screenshot: true,
-      setting: true,
-      playbackRate: true,
-      aspectRatio: true,
-      fullscreen: true,
-      fullscreenWeb: true,
-      miniProgressBar: true,
+      // 电视模式：遥控器界面由播放页自己画，ArtPlayer 只负责画面
+      pip: !tvMode,
+      autoMini: !tvMode,
+      screenshot: !tvMode,
+      setting: !tvMode,
+      playbackRate: !tvMode,
+      aspectRatio: !tvMode,
+      fullscreen: !tvMode,
+      fullscreenWeb: !tvMode,
+      miniProgressBar: !tvMode,
       mutex: true,
       backdrop: true,
       playsInline: true,
-      airplay: true,
+      airplay: !tvMode,
       hotkey: false,
       theme: '#2563eb',
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
       moreVideoAttr: { crossOrigin: 'anonymous', playsInline: true },
       // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
-      controls: [
+      controls: tvMode ? [] : [
         {
           name: 'prev-episode',
           index: 11,
@@ -393,6 +426,7 @@ export function PlayerShell({
       },
     });
     artRef.current = art;
+    propsRef.current.onVideo?.(art.video);
 
     /**
      * 读解码后的真实分辨率。
@@ -436,7 +470,7 @@ export function PlayerShell({
         setupHls(art.video, currentMediaUrlRef.current, true);
         return;
       }
-      setError('视频播放失败，请尝试其他视频源');
+      fail('视频播放失败，请尝试其他视频源');
     });
     art.on('video:timeupdate', () => {
       const now = Date.now();
@@ -504,7 +538,8 @@ export function PlayerShell({
           break;
       }
     };
-    document.addEventListener('keydown', shortcuts);
+    // 电视模式由播放页统一处理遥控器按键
+    if (!tvMode) document.addEventListener('keydown', shortcuts);
 
     // —— 移动端长按 3 倍速 ——
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -606,6 +641,7 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
+      propsRef.current.onVideo?.(null);
       art.destroy();
       artRef.current = null;
     };
@@ -616,7 +652,7 @@ export function PlayerShell({
   // 直接 querySelector 改 style 在控件重建（切全屏/播放器重绘）后不会恢复，且依赖内部 class 名。
   useEffect(() => {
     const controls = artRef.current?.controls;
-    if (!controls) return;
+    if (!controls || propsRef.current.tv) return;
     controls.update({
       name: 'prev-episode',
       style: { opacity: hasPrevEpisode ? '1' : '0.4', pointerEvents: hasPrevEpisode ? 'auto' : 'none' },
@@ -648,9 +684,9 @@ export function PlayerShell({
   }, [adFilter]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className={tv ? 'tv-player relative w-full h-full' : 'relative w-full h-full'}>
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
-      {showPoster && !error && (
+      {showPoster && !error && !tv && (
         <div
           className="absolute inset-0 bg-black pointer-events-none"
           style={{
@@ -661,7 +697,7 @@ export function PlayerShell({
           }}
         />
       )}
-      {error && (
+      {error && !tv && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
           <p className="text-danger text-sm">{error}</p>
           <button className="btn-ghost text-xs" onClick={() => location.reload()}>
@@ -674,7 +710,7 @@ export function PlayerShell({
           {hint}
         </div>
       )}
-      {autoplayNext && !error && (
+      {autoplayNext && !error && !tv && (
         <div className="absolute bottom-16 right-3 text-[10px] text-muted bg-black/50 px-2 py-0.5 rounded pointer-events-none">
           自动连播已开启
         </div>
