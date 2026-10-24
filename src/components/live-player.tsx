@@ -56,11 +56,15 @@ interface LivePlayerProps {
   /** 频道库测过：这条线路能否直连。false 时一开始就走本站代理，省掉直连失败再重试的几秒 */
   directOk?: boolean;
   onFatal?: (message: string) => void;
+  /** 真正开始出画面（电视直播页据此记住「这个台上次能播的线路」） */
+  onStarted?: () => void;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel, tv = false, directOk, onFatal }: LivePlayerProps) {
+export function LivePlayer({ url, title, onPrevChannel, onNextChannel, tv = false, directOk, onFatal, onStarted }: LivePlayerProps) {
   const fatalRef = useRef(onFatal);
   fatalRef.current = onFatal;
+  const startedRef = useRef(onStarted);
+  startedRef.current = onStarted;
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -368,6 +372,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, tv = fals
       } catch { /* 忽略 */ }
     });
     art.on('video:playing', () => {
+      if (!playbackStarted) startedRef.current?.();
       playbackStarted = true;
       setLoading(false);
       setShowPoster(false);

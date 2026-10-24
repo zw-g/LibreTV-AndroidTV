@@ -14,6 +14,7 @@ import {
   type ClassifyMeta,
   type Classified,
 } from './live-classify';
+import { pinyinKeys } from './live-pinyin';
 import { probeOne, type ProbeOutcome } from './live-probe';
 import { parseM3u } from './m3u-parser';
 import { checkLiveUrlAllowed } from './ssrf';
@@ -65,6 +66,10 @@ const SAMPLE_BYTES = 64 * 1024;
 /** 数据目录（磁盘缓存），默认放在项目目录下的 data/ */
 const DATA_DIR = process.env.LIBRETV_DATA_DIR || path.join(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'live-catalog.json');
+/** 语言 / 类型元数据（iptv-org、Pluto、Samsung…）也落盘：服务重启后马上可用，不用等下次拉 */
+const META_FILE = path.join(DATA_DIR, 'live-meta.json');
+/** 元数据一个都没拉到：多久后重试 */
+const META_RETRY_MS = 15 * 60_000;
 
 // —— 频道元数据（语言 / 类型）——
 
@@ -117,6 +122,8 @@ interface Runtime {
   state: PersistedState | null;
   meta: ClassifyMeta;
   metaAt: number;
+  /** 元数据拉取失败后，下次重试的时间 */
+  metaRetryAt?: number;
   catalog: LiveCatalog | null;
   catalogDirty: boolean;
   refreshing: Promise<void> | null;
@@ -179,6 +186,56 @@ function scheduleSave(): void {
   R.saveTimer.unref?.();
 }
 
+// —— 元数据落盘 ——
+
+interface PersistedMeta {
+  version: 1;
+  savedAt: number;
+  iptvChannels?: Array<[string, { country: string; categories: string[]; nsfw: boolean }]>;
+  iptvLangs?: Array<[string, string[]]>;
+  fast?: Array<[string, { region?: string; genre?: string }]>;
+  nameGenre?: Array<[string, string]>;
+}
+
+/** 服务启动时读上次存的元数据（以前没存：重启后要等 24 小时才重新拉，期间美国台全被当成「其他语言」） */
+function loadMetaFromDisk(): void {
+  if (R.metaAt > 0) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(META_FILE, 'utf8')) as PersistedMeta;
+    if (!raw || raw.version !== 1 || !raw.savedAt) return;
+    R.meta = {
+      iptvChannels: raw.iptvChannels ? new Map(raw.iptvChannels) : undefined,
+      iptvLangs: raw.iptvLangs ? new Map(raw.iptvLangs) : undefined,
+      fast: raw.fast ? new Map(raw.fast) : undefined,
+      nameGenre: raw.nameGenre ? new Map(raw.nameGenre) : undefined,
+    };
+    R.metaAt = raw.savedAt;
+    R.catalogDirty = true;
+  } catch {
+    /* 没有：等后台拉 */
+  }
+}
+
+function saveMetaToDisk(): void {
+  const m = R.meta;
+  const out: PersistedMeta = {
+    version: 1,
+    savedAt: R.metaAt,
+    iptvChannels: m.iptvChannels && [...m.iptvChannels],
+    iptvLangs: m.iptvLangs && [...m.iptvLangs],
+    fast: m.fast && [...m.fast],
+    nameGenre: m.nameGenre && [...m.nameGenre],
+  };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = META_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(out));
+    fs.renameSync(tmp, META_FILE);
+  } catch (err) {
+    console.warn('[LibreTV] 频道元数据写盘失败：', err instanceof Error ? err.message : err);
+  }
+}
+
 // —— 拉列表 ——
 
 async function fetchText(url: string, timeoutMs = 20_000): Promise<string> {
@@ -218,7 +275,9 @@ async function collectSources(): Promise<Array<{ name: string; url: string }>> {
 /** 语言 / 类型元数据（iptv-org + FAST 服务）：一天更新一次，拉不到就用上次的 */
 async function refreshMeta(): Promise<void> {
   if (R.metaAt > 0 && Date.now() - R.metaAt < REFRESH_MS) return;
+  if (Date.now() < (R.metaRetryAt ?? 0)) return;
   const next: ClassifyMeta = { ...R.meta };
+  let fresh = 0;
   try {
     const channels = (await fetchJsonMaybeGz(META_URLS.iptvChannels)) as Array<{
       id: string;
@@ -229,6 +288,7 @@ async function refreshMeta(): Promise<void> {
     const map = new Map<string, { country: string; categories: string[]; nsfw: boolean }>();
     for (const c of channels) map.set(c.id, { country: c.country, categories: c.categories || [], nsfw: !!c.is_nsfw });
     next.iptvChannels = map;
+    fresh++;
   } catch {
     /* 用旧的 */
   }
@@ -245,6 +305,7 @@ async function refreshMeta(): Promise<void> {
       if (f.is_main || !langs.has(f.channel)) langs.set(f.channel, f.languages || []);
     }
     next.iptvLangs = langs;
+    fresh++;
   } catch {
     /* 用旧的 */
   }
@@ -284,11 +345,21 @@ async function refreshMeta(): Promise<void> {
   } catch {
     /* 跳过 */
   }
-  if (fast.size > 0) next.fast = fast;
+  if (fast.size > 0) {
+    next.fast = fast;
+    fresh++;
+  }
   if (nameGenre.size > 0) next.nameGenre = nameGenre;
+  if (fresh === 0) {
+    // 一个都没拉到（断网等）：用旧的，过一会儿再试
+    R.metaRetryAt = Date.now() + META_RETRY_MS;
+    return;
+  }
   R.meta = next;
   R.metaAt = Date.now();
+  R.metaRetryAt = 0;
   R.catalogDirty = true;
+  saveMetaToDisk();
 }
 
 /** 重新拉所有列表（24 小时一次；没有数据时立刻拉） */
@@ -552,6 +623,12 @@ function lineScore(rec: UrlRecord | undefined): number {
   return level + slow - speed + (rec.cors ? 0 : 300) + Math.min(rec.ms ?? 3000, 3000) / 2;
 }
 
+/** 中文台名的拼音搜索键（电视上用遥控器按拼音首字母 / 全拼搜台） */
+function pyField(name: string): { py?: string[] } {
+  const py = pinyinKeys(name);
+  return py && py.length > 0 ? { py } : {};
+}
+
 function buildCatalog(): LiveCatalog {
   const st = loadState();
   const cls = classifiedMap();
@@ -619,8 +696,11 @@ function buildCatalog(): LiveCatalog {
       order: acc.order,
       urls,
       direct: urls.map((u) => !!st.urls[u]?.cors),
+      // 测速结果（Mbps，一位小数；0 = 没测出来）：电视上换线路时显示，让人知道这条线路多快
+      mbps: urls.map((u) => Math.round((st.urls[u]?.kbps ?? 0) / 100) / 10),
       hevc: !!best?.codec && /hvc1|hev1|hevc/i.test(best.codec),
       ...(verified === 0 ? { untested: true } : {}),
+      ...pyField(acc.name),
     });
   }
 
@@ -708,6 +788,7 @@ export function reportBadLines(urls: string[]): number {
 
 async function tick(): Promise<void> {
   try {
+    await refreshMeta();
     await refreshCatalog();
     await runProbes();
   } catch (err) {
@@ -720,6 +801,7 @@ export function startLiveCatalog(): void {
   if (R.started) return;
   R.started = true;
   loadState();
+  loadMetaFromDisk();
   void tick();
   const timer = setInterval(() => void tick(), TICK_MS);
   timer.unref?.();

@@ -231,10 +231,14 @@ export interface LiveCatalogChannel {
   urls: string[];
   /** 与 urls 一一对应：能否直连（不能就一开始走本站代理） */
   direct: boolean[];
+  /** 与 urls 一一对应：后台测速（Mbps，0 = 没测出来） */
+  mbps?: number[];
   /** H.265 编码（电视有硬解，电脑浏览器多半放不了） */
   hevc?: boolean;
   /** 还没测过（第一次检测跑完之前临时收进来的），排在分类最后 */
   untested?: boolean;
+  /** 中文台名的拼音搜索键（首字母 / 全拼，小写），电视上搜台用 */
+  py?: string[];
 }
 
 export interface LiveCatalogCategory {
