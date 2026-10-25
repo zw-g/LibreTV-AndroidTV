@@ -213,6 +213,37 @@ export interface LivePlaylistResponse {
   groups: string[];
 }
 
+// —— 18+ 专区（成人采集站的分类 / 最新，见 lib/adult-catalog.ts）——
+
+export interface AdultCategory {
+  id: string;
+  label: string;
+}
+
+export interface AdultItem {
+  sourceKey: string;
+  sourceName: string;
+  sourceUrl: string;
+  vodId: string;
+  title: string;
+  pic?: string;
+  remarks?: string;
+  typeName: string;
+  /** 更新时间（epoch ms） */
+  time?: number;
+  /** 封面服务器连得上（家里网络会拦掉一部分），false 时电视上直接显示占位 */
+  coverOk: boolean;
+}
+
+export interface AdultBrowseResponse {
+  items: AdultItem[];
+  page: number;
+  hasMore: boolean;
+  /** 这个分类合并了几个站的列表 / 其中几个这次没拉到 */
+  sources: number;
+  failed: number;
+}
+
 // —— 直播频道库（服务端整理 + 后台测活，见 lib/live-catalog.ts）——
 
 /** 频道库里的一个台：同一个台在各列表里的地址合在一起，按好坏排好序（第一条最好） */

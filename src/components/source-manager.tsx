@@ -704,6 +704,12 @@ function HomePanel() {
           onChange={(v) => store.updateSettings({ yellowFilter: v })}
         />
         <ToggleRow
+          label="18+ 专区"
+          description="首页出现「🔞 18+」入口，内容来自成人源的分类；每次进去都要输访问密码，不进观看历史"
+          checked={store.adultZone}
+          onChange={(v) => store.updateSettings({ adultZone: v })}
+        />
+        <ToggleRow
           label="首页推荐"
           description="在首页展示推荐内容"
           checked={store.doubanEnabled}

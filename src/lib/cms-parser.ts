@@ -48,6 +48,7 @@ export function parseSearchList(
 
 /**
  * 从 vod_play_url 中提取分集地址：格式 源1$$$源2，集1$URL1#集2$URL2。
+ * 有的站（单集的成人站等）不写集名，直接给 URL：`https://…/index.m3u8`，也认。
  * 部分源（如量子 lziapi、非凡 ffzy）第一条线路是网页中转页（…/share/xxx，不可播），
  * 真实 m3u8 在后面的线路里，因此优先取包含 m3u8 直链的线路；均无 m3u8 时回退第一条。
  */
@@ -60,7 +61,9 @@ export function extractEpisodesFromPlayUrl(playUrl: string): string[] {
         .split('#')
         .map((ep) => {
           const parts = ep.split('$');
-          return parts.length > 1 ? parts[1] : '';
+          if (parts.length > 1) return parts[1].trim();
+          const bare = ep.trim();
+          return /^https?:\/\/\S+$/.test(bare) ? bare : '';
         })
         .filter((url) => url.startsWith('http://') || url.startsWith('https://'))
     )

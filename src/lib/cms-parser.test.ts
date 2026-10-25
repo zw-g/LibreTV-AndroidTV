@@ -68,6 +68,16 @@ describe('extractEpisodesFromPlayUrl', () => {
     ]);
   });
 
+  it('没有集名、直接给地址的也认（单集站）', () => {
+    expect(extractEpisodesFromPlayUrl('https://cdn/x/index.m3u8')).toEqual(['https://cdn/x/index.m3u8']);
+    expect(extractEpisodesFromPlayUrl('https://cdn/a.m3u8#https://cdn/b.m3u8')).toEqual([
+      'https://cdn/a.m3u8',
+      'https://cdn/b.m3u8',
+    ]);
+    // 只有集名、没有地址的还是不要
+    expect(extractEpisodesFromPlayUrl('第1集')).toEqual([]);
+  });
+
   it('第一条线路为空时取后续有效线路', () => {
     const play = '第1集$$$第1集$https://cdn/b.m3u8';
     expect(extractEpisodesFromPlayUrl(play)).toEqual(['https://cdn/b.m3u8']);

@@ -67,6 +67,8 @@ function WatchContent() {
   const directUrl = searchParams.get('url') || '';
   const titleParam = searchParams.get('title') || '';
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
+  /** 从 18+ 专区点进来的：不写观看历史，换线路只在成人源里找 */
+  const adultMode = searchParams.get('adult') === '1';
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
@@ -123,7 +125,7 @@ function WatchContent() {
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
-    if (!verified || !sourceKey || !currentUrl) return;
+    if (!verified || !sourceKey || !currentUrl || adultMode) return;
     if (isTv && tvPlayingKey !== `${sourceKey}:${vodId}:${currentIndex}`) return;
     const timer = setTimeout(() => {
       const historyId = `${sourceKey}_${vodId || currentUrl}`;
@@ -156,10 +158,10 @@ function WatchContent() {
     (position: number, duration: number) => {
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
-        updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+        if (!adultMode) updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl]
+    [sourceKey, vodId, currentIndex, currentUrl, adultMode]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
@@ -289,6 +291,7 @@ function WatchContent() {
         episodes={episodes}
         positionParam={parseInt(searchParams.get('position') || '0', 10) || 0}
         autoPick={searchParams.get('auto') === '1'}
+        adultMode={adultMode}
         adFilter={store.adFilter}
         autoplayNext={store.autoplayNext}
         onSelectLine={tvSelectLine}

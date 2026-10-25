@@ -53,6 +53,7 @@ function HomeContent() {
   const envSources = useAppStore((s) => s.envSources);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const adultZone = useAppStore((s) => s.adultZone);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
   const [input, setInput] = useState(urlQuery);
@@ -338,7 +339,33 @@ function HomeContent() {
             </header>
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
-          {isTv && <TvSearchButton query={urlQuery} onOpen={() => setPadOpen(true)} />}
+          {isTv && (
+            <div className="flex w-full max-w-2xl items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <TvSearchButton query={urlQuery} onOpen={() => setPadOpen(true)} />
+              </div>
+              {adultZone && !urlQuery && (
+                <button
+                  type="button"
+                  data-adult-entry=""
+                  onClick={() => router.push('/adult')}
+                  className="h-14 shrink-0 rounded-xl border border-pink-500/40 bg-chip px-5 text-lg text-content hover:border-pink-400"
+                >
+                  🔞 18+
+                </button>
+              )}
+            </div>
+          )}
+          {!isTv && adultZone && !urlQuery && (
+            <button
+              type="button"
+              data-adult-entry=""
+              onClick={() => router.push('/adult')}
+              className="mb-4 rounded-full border border-pink-500/40 px-4 py-1.5 text-sm text-muted hover:text-content"
+            >
+              🔞 18+ 专区
+            </button>
+          )}
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
           <div ref={searchHistory.containerRef} className={cn('relative w-full max-w-2xl', isTv && 'hidden')}>
             <form

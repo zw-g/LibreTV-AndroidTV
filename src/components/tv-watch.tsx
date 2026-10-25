@@ -146,6 +146,8 @@ export interface TvWatchProps {
   positionParam: number;
   /** 入口线路是系统挑的（从搜索结果直接播）：自动挑线时不偏向它 */
   autoPick?: boolean;
+  /** 从 18+ 专区来的：同名线路只在成人源里找（和首页搜索、成人过滤开关无关） */
+  adultMode?: boolean;
   adFilter: boolean;
   autoplayNext: boolean;
   /** 换到某条线路：更新地址栏（观看记录 / 进度 / 选集都跟着这条线路走） */
@@ -177,9 +179,14 @@ export function TvWatch(props: TvWatchProps) {
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
   const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const adultMode = !!props.adultMode;
   const sources = useMemo(() => {
     const seen = new Set<string>();
-    return selectedKeys
+    // 18+ 专区：全部成人源（它们平时不勾选、不参与首页搜索）
+    const keys = adultMode
+      ? [...customAPIs, ...envSources].filter((s) => s.isAdult).map((s) => s.key)
+      : selectedKeys;
+    return keys
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is SourceConfig => {
         if (!s || !validateSourceUrl(s.url) || seen.has(s.key)) return false;
@@ -188,11 +195,12 @@ export function TvWatch(props: TvWatchProps) {
       })
       .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
+  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, adultMode]);
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
   const yellowRef = useRef(yellowFilter);
-  yellowRef.current = yellowFilter;
+  // 18+ 专区：搜同名线路时不按「伦理片」等分类过滤（本来就是成人源）
+  yellowRef.current = adultMode ? false : yellowFilter;
 
   // —— 画质偏好（自动 / 4K / 1080P / 720P…），记在本机 ——
   const [pref, setPrefState] = useState<ClassPreference>(() => {

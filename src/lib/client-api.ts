@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, RaceItem, RaceResult } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, RaceItem, RaceResult, AdultBrowseResponse, AdultCategory } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -231,6 +231,24 @@ export const api = {
       `/api/douban/browse?${sp.toString()}`,
       { signal }
     );
+  },
+
+  /** 18+ 专区：有内容的分类 */
+  adultCategories: async (signal?: AbortSignal) =>
+    (await request<{ categories: AdultCategory[] }>('/api/adult?cats=1', { signal })).categories,
+
+  /** 18+ 专区：某个分类的一页 */
+  adultBrowse: (cat: string, pg: number, signal?: AbortSignal) =>
+    request<AdultBrowseResponse>(`/api/adult?cat=${encodeURIComponent(cat)}&pg=${pg}`, { signal }),
+
+  /** 18+ 专区：确认访问密码（对 / 不对） */
+  adultUnlock: async (pin: string) => {
+    const res = await request<{ ok: boolean }>('/api/adult/unlock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    });
+    return res.ok;
   },
 
   /** 搜索联想：mode=py 拼音首字母 / 拼音，mode=en 英文片名 → 中文片名 */
