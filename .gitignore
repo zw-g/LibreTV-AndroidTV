@@ -14,3 +14,7 @@ vitest-results.json
 generated-images/
 # 直播频道库（后台测活结果，运行时生成）
 data/
+
+# 本机配置与片源（不入库）/ local settings and catalog, never committed
+sources.txt
+libretv.pid

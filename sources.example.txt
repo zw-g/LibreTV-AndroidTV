@@ -1,0 +1,25 @@
+# LibreTV 片源文件示例 / sources file format
+#
+# 复制成 sources.txt 再填真实地址（sources.txt 已在 .gitignore 里，不会进 git，也别传到公开的地方）。
+# Copy to sources.txt and put real addresses in it. sources.txt is git-ignored; never publish it.
+#
+# 一行一个地址，前面可以写名字（名字和地址之间空一格）。以 # 开头的行不生效。
+# One address per line, optionally preceded by a name and a space. Lines starting with # are ignored.
+#
+# 按网址自动分类 / sorted by the address itself:
+#   网址里有 /api.php/provide/vod 或 /inc/api.php   → 采集站（苹果 CMS 接口），搜片、点播 / Apple CMS video site
+#   以 .m3u 或 .m3u8 结尾                          → 直播频道列表 / live-TV playlist
+#   其他地址                                       → 订阅：LibreTV 源列表 JSON 或单仓 TVBox 配置，每 24 小时刷新
+#                                                    / subscription (LibreTV source list or single-repo TVBox config)
+# 名字前加 [18+] 的采集站是成人源：平时不参与搜索，只在 18+ 专区里出现（设置里打开，进入要输密码）。
+# A video site named "[18+] ..." is adult: kept out of normal search, shown only in the opt-in 18+ zone.
+#
+# 改完重启服务（./stop.sh && ./start.sh），再把电视上的 app 重开一次，电视才会拿到新列表。
+# After editing: restart the server, then restart the TV app.
+#
+# 本项目不附带、也不推荐任何片源。This project ships and recommends no content sources.
+
+# 示例站 https://example.com/api.php/provide/vod
+# [18+] 示例成人站 https://example.org/api.php/provide/vod
+# 示例直播 https://example.com/live/index.m3u
+# 示例订阅 https://example.com/sources.json

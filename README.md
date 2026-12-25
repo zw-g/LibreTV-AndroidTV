@@ -1,3 +1,51 @@
+# LibreTV 安卓电视版
+
+基于 [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV) 2.19.7 改的电视版：配合电视 app [LibreTV-TV](https://github.com/GreyLane/LibreTV-TV)，全程用遥控器找片、看剧、看直播。在 Google TV 和 Fire TV 上日常使用。
+
+> **交给 AI agent 装**：把这个仓库的链接发给你的 agent（Claude Code、Codex、Hermes 等），说「照 INSTALL.md 在我家电视上装好」，再把片源文件 `sources.txt` 给它。它会问你要一个纯数字密码，并告诉你怎么在电视上打开调试。
+
+## 比原版多了什么
+
+只在电视 app 里生效；电脑浏览器打开还是原版界面。
+
+- **首页**：豆瓣筛选浏览（分类 × 类型 × 地区 × 年代 × 平台 × 排序，加最低评分），往下滚自动加载；从播放页返回，回到原来的位置
+- **搜索**：遥控器键盘，拼音首字母、全拼、英文片名都行（QYN → 庆余年，breaking bad → 绝命毒师），边输边出候选
+- **点了就播**：同名的所有线路同时测速，按画质分档挑最快的一条；卡住自动换线，从原来的位置接着播；看过的剧接着上次那一集
+- **播放页**：一直全屏，遥控器直接操作（见下）
+- **直播**：服务器把所有 M3U 列表合并去重，分成央视 / 卫视 / 地方台 / 英文 / 其他语言，后台逐条测活，电视只拿能播的台；打开就是上次看的台
+- **18+ 专区**：默认关闭，设置里打开；每次进入都要输访问密码，30 分钟或关掉 app 就重新上锁；不写观看历史，平时的搜索里搜不到
+- 电视上界面放大 1.25 倍；按住方向键一行一行走，不会飞出去
+
+## 遥控器怎么用
+
+- **首页**：方向键选海报，OK 搜这部片；顶部的搜索按钮打开遥控器键盘
+- **搜索结果**：OK 直接开播，不用挑来源
+- **播放**：OK 暂停 / 继续；← → 快退快进 10 秒（按住每次 30 秒）；↓ 选集（电影是换线路）；↑ 换线路；返回先关面板，连按两次退出
+- **直播**（电视桌面上的「LibreTV 直播」）：↑↓ 换台；← → 换线路（显示测速）；OK 打开频道表（拼音搜台、收藏、最近看，频道 +/- 翻页）；长按 OK 收藏当前台；返回两次退出
+- **18+ 专区**：设置（齿轮）→ 首页与内容过滤 → 打开「18+ 专区」，首页搜索按钮右边会出现 🔞
+
+## 手动安装（概要）
+
+1. 服务器：一台一直开着、和电视在同一个网络的电脑，装好 Node.js 22 或更新版本：
+
+   ```bash
+   git clone https://github.com/zw-g/LibreTV-AndroidTV.git && cd LibreTV-AndroidTV
+   npm ci --ignore-scripts && npm run build
+   cp .env.example .env                 # 填 PASSWORD=纯数字
+   cp sources.example.txt sources.txt   # 按说明填片源，或者直接用别人给你的 sources.txt
+   ./start.sh                           # 会打印电视要填的地址 http://<电脑的局域网 IP>:8080/
+   ```
+
+2. 电视：装 [LibreTV-TV 1.0.0](https://github.com/GreyLane/LibreTV-TV/releases/tag/v1.0.0)，第一次打开填上面的地址，再输密码登录。
+
+用 adb 装、开机自启、固定 IP、排错，见 [INSTALL.md](INSTALL.md)。
+
+本项目不含任何影视内容，也不提供、不推荐片源，片源由使用者自己决定。许可证 AGPL-3.0，与上游相同。
+
+---
+
+*以下是上游 LibreSpark/LibreTV 的原版 README。注意：里面的 Docker 镜像是上游发布的，不含本分支的电视功能。*
+
 # LibreTV
 
 LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基于 Next.js 15（App Router）+ TypeScript + Tailwind CSS，播放内核为 ArtPlayer + hls.js，支持亮暗双主题。

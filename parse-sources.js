@@ -1,4 +1,5 @@
-// 把 ~/LibreTV-片源.txt 转成 LibreTV 的三个预置变量，输出三行 JSON：
+// 把片源文件（sources.txt，格式见 sources.example.txt）转成 LibreTV 的三个预置变量，输出三行 JSON：
+// 用法：node parse-sources.js sources.txt（scripts/home-server.mjs 启动时会自动调用）
 //   1. DEFAULT_SOURCES        采集站接口（含 provide/vod）
 //   2. DEFAULT_SUBSCRIPTIONS  订阅链接（LibreTV 源列表 / TVBox 配置）
 //   3. DEFAULT_LIVE_SOURCES   直播源（.m3u / .m3u8）
