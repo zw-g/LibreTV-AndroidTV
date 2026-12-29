@@ -238,7 +238,7 @@ describe('a store that cannot be read, or was put back from a backup (S1)', () =
     expect([get.status, post.status]).toEqual([500, 500]);
   });
 
-  it('a copy put back from a backup (same epoch, lower revision): a device that saw more is asked to seed again, not given a full list', async () => {
+  it('a copy put back from a backup (same epoch, lower revision): the store starts a new epoch, so every device seeds again from its own data (S1, N-a)', async () => {
     let mod = await storeModule();
     const now = Date.now();
     const a0 = mod.syncBatch({ device: 'tv-a', since: 0, now, seed: { h: [{ k: '繁花', v: hv('繁花'), ts: now - 5000 }], p: [], f: [], r: [] } });
@@ -249,11 +249,39 @@ describe('a store that cannot be read, or was put back from a backup (S1)', () =
     fs.writeFileSync(storeFile(), backup);
     mod = await restart();
     const pulled = mod.pullChanges(a1.rev, a0.epoch);
-    expect(pulled).toMatchObject({ reseed: true, full: false, records: [] });
-    const pushed = mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: a1.rev, now, ops: [] });
-    expect(pushed.reseed).toBe(true);
-    // a device that had seen no more than the backup carries on as before
-    expect(mod.pullChanges(a0.rev, a0.epoch).reseed).toBeUndefined();
+    expect(pulled.epoch).not.toBe(a0.epoch);
+    expect(pulled.full).toBe(true);
+    expect(pulled.records.map((r) => r.k)).toEqual(['繁花']);
+    expect(mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: a1.rev, now, ops: [] }).reseed).toBe(true);
+    // a device that had seen no more than the backup seeds again too (its rows are merged in, nothing is removed)
+    expect(mod.syncBatch({ device: 'tv-b', epoch: a0.epoch, since: a0.rev, now, ops: [] }).reseed).toBe(true);
+    // the new epoch is on disk: a restart keeps it
+    mod = await restart();
+    expect(mod.pullChanges(0).epoch).toBe(pulled.epoch);
+  });
+
+  it('another device pushes the restored copy past a TV’s revision before that TV checks in: the TV still seeds again (N-a, F3)', async () => {
+    let mod = await storeModule();
+    const now = Date.now();
+    const a0 = mod.syncBatch({ device: 'tv-a', since: 0, now, seed: { h: [{ k: '繁花', v: hv('繁花'), ts: now - 5000 }], p: [], f: [], r: [] } });
+    const backup = fs.readFileSync(storeFile(), 'utf8');
+    let aRev = a0.rev;
+    for (const [i, t] of ['狂飙', '人世间', '漫长的季节'].entries()) {
+      aRev = mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: aRev, now, ops: [{ kind: 'h', k: t, v: hv(t), ts: now, base: aRev, seq: i + 1 }] }).rev;
+    }
+    fs.writeFileSync(storeFile(), backup);
+    mod = await restart();
+    // TV A is off; TV B uses the restored copy and makes 5 changes
+    const b0 = mod.syncBatch({ device: 'tv-b', since: 0, now, seed: { h: [], p: [], f: [], r: [] } });
+    let bRev = b0.rev;
+    for (const [i, t] of ['甲', '乙', '丙', '丁', '戊'].entries()) {
+      bRev = mod.syncBatch({ device: 'tv-b', epoch: b0.epoch, since: bRev, now, ops: [{ kind: 'h', k: t, v: hv(t), ts: now, base: bRev, seq: i + 1 }] }).rev;
+    }
+    expect(bRev).toBeGreaterThan(aRev);
+    // TV A comes back on
+    const res = mod.pullChanges(aRev, a0.epoch);
+    expect({ newEpoch: res.epoch !== a0.epoch, full: res.full }).toEqual({ newEpoch: true, full: true });
+    expect(mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: aRev, now, ops: [] }).reseed).toBe(true);
   });
 
   it('flushes the store file to disk before renaming it into place', async () => {

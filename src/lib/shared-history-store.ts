@@ -30,6 +30,11 @@ const DATA_DIR = process.env.LIBRETV_DATA_DIR || path.join(process.cwd(), 'data'
 const DIR = path.join(DATA_DIR, 'shared-history');
 const STORE_FILE = path.join(DIR, 'store.json');
 const SNAPSHOT_DIR = path.join(DIR, 'snapshots');
+/**
+ * 服务端修订号只增不减：最高到过多少记在 shared-history 目录外面（放回备份时一般不会跟着放回去）。
+ * store.json 的修订号比它小、数据身份又一样，就是从备份放回来的（见 load）
+ */
+const MARK_FILE = path.join(DATA_DIR, 'shared-history.rev.json');
 
 export function isSharedHistoryEnabled(): boolean {
   const v = (process.env.SHARED_HISTORY ?? '').trim().toLowerCase();
@@ -69,6 +74,14 @@ function load(): Store {
     try {
       const raw = JSON.parse(text) as unknown;
       if (isStore(raw)) {
+        const mark = readMark();
+        if (mark && mark.epoch === raw.epoch && raw.rev < mark.rev) {
+          // 从备份放回来的（修订号比以前到过的小）：换一个数据身份。每台设备下次连上都用本机数据重新做一次首次同步，
+          // 不管它当时看到哪儿——别的设备可能已经把修订号推过它了，按修订号增量拉会漏掉中间的改动
+          raw.epoch = crypto.randomUUID();
+          console.warn('[LibreTV] 共享观看历史是从备份放回来的：换了数据身份，各设备会用本机数据重新做一次首次同步');
+          save(raw);
+        }
         R.store = raw;
         return raw;
       }
@@ -99,11 +112,30 @@ function save(store: Store): void {
     fs.closeSync(fd);
   }
   fs.renameSync(tmp, STORE_FILE);
+  writeMark(store);
+}
+
+function readMark(): { epoch: string; rev: number } | null {
+  try {
+    const m = JSON.parse(fs.readFileSync(MARK_FILE, 'utf8')) as { epoch?: unknown; rev?: unknown };
+    return typeof m.epoch === 'string' && typeof m.rev === 'number' && Number.isFinite(m.rev) ? { epoch: m.epoch, rev: m.rev } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMark(store: Store): void {
+  try {
+    fs.writeFileSync(MARK_FILE, JSON.stringify({ epoch: store.epoch, rev: store.rev }));
+  } catch {
+    /* 记不下来：之后放回备份时认不出来（和以前一样，只有看到过更新修订号的设备会重新同步），不影响同步 */
+  }
 }
 
 /**
  * 设备看到的修订号比服务端现在的还大：服务端的数据是从备份放回来的（同一份数据、旧一些）。
  * 不给完整列表（设备会删掉备份之后才有的记录），让它像数据重置一样用本机数据重新做一次首次同步。
+ * （一般在 load 时就按 shared-history.rev.json 认出来、换了数据身份；这里兜底：那个文件没了、或者跟着备份一起放回来了）
  */
 const restoredUnder = (store: Store, since: number, epoch?: string) => (epoch === undefined || epoch === store.epoch) && since > store.rev;
 
