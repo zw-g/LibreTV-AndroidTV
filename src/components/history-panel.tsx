@@ -19,6 +19,7 @@ import {
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
 import { useToast } from './toast';
 import { resolveSource, useAppStore } from '@/lib/store';
+import { syncEnabled } from '@/lib/sync-queue';
 
 /**
  * 观看历史面板（IndexedDB 实时查询）。
@@ -123,7 +124,13 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
         open={confirmClear}
         danger
         title="清空全部观看历史？"
-        message={history ? `将删除 ${history.length} 条观看记录，此操作不可撤销。` : undefined}
+        message={
+          history
+            ? `将删除 ${history.length} 条观看记录${
+                syncEnabled() === true ? '，登录这台服务器的其他设备上也会一起清空' : ''
+              }，此操作不可撤销。`
+            : undefined
+        }
         confirmLabel="清空"
         onCancel={() => setConfirmClear(false)}
         onConfirm={() => {
