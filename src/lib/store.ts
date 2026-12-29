@@ -6,6 +6,7 @@ import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome 
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
 import { PERSIST_KEY, createThrottledStorage } from './persist-storage';
+import { normalizeSourceUrl } from './shared-history';
 
 /**
  * 全局设置（zustand + localStorage 持久化）。
@@ -850,7 +851,12 @@ export function resolveSource(
   fallback?: { url?: string; detail?: string; name?: string }
 ): SourceConfig | undefined {
   const found = store.customAPIs.find((a) => a.key === key) ?? store.envSources.find((a) => a.key === key);
-  if (found) return found;
+  const want = normalizeSourceUrl(fallback?.url);
+  if (found && (!want || normalizeSourceUrl(found.url) === want)) return found;
+  // 带着地址来的（观看历史里的一条、共享过来的）和这台设备同 key 的源对不上（片源文件改过、列表挪了位置、
+  // 别的设备记的 key）：按地址找这台设备的源，找不到就用带来的地址
+  const byUrl = want ? [...store.customAPIs, ...store.envSources].find((a) => normalizeSourceUrl(a.url) === want) : undefined;
+  if (byUrl) return byUrl;
   if (fallback?.url) {
     return {
       key,
