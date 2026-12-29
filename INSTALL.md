@@ -241,8 +241,9 @@ channel, remembered live lines and quality preference. Nothing watched in the 18
   (`[key, position, duration, updatedAt]`), both per-title maps (`libretv-tv-progress`, and
   `libretv-tv-progress-local` for 18+ and unattributed ones), and live ★ 收藏 and 最近看. It is written once (a later
   re-merge does not replace it), never uploaded and never deleted by the app; clearing the app's data removes it.
-  It is about 310,000 characters for 100 rows, 300 per-title keys and 5000 per-line rows; if the whole copy does
-  not fit, the per-line resume points are left out of it (`progressLeftOut` says how many). To read it:
+  It is about 310,000 characters for 100 rows, 300 per-title keys and 5000 per-line rows, about 6% of what Chrome
+  lets one site keep there (5.24 million characters); if the whole copy does not fit, the per-line resume points are
+  left out of it (`progressLeftOut` says how many). To read it:
   - In a computer browser: DevTools → Application → Local Storage → the server's address → `libretv-sync-before`,
     or in the console `copy(localStorage.getItem('libretv-sync-before'))`.
   - On a TV (adb connected, the LibreTV app in front):
