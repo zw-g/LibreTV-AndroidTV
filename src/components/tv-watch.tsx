@@ -23,6 +23,8 @@ import {
   type ClassPreference,
 } from '@/lib/race';
 import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
+import { requestSyncFlush } from '@/lib/sync-queue';
+import { clearTitleProgress, readTitleProgress, writeTitleProgress } from '@/lib/title-progress';
 import type { QualityEntry, RaceResult, SearchResponse, SearchResultItem, SourceConfig } from '@/lib/types';
 import { cn, formatTime, validateSourceUrl } from '@/lib/utils';
 
@@ -63,57 +65,9 @@ const SEEK_REPEAT_MS = 120;
 
 const PREF_KEY = 'libretv-tv-quality';
 
-// —— 跨线路的观看进度（按「片名 + 集」记）——
+// —— 跨线路的观看进度（按「片名 + 集」记，见 lib/title-progress.ts）——
 // 原有进度按「源 + 影片 + 集」记，换了线路就找不到了；电视上线路是自动挑的，必须按片名记。
-const PROGRESS_KEY = 'libretv-tv-progress';
-const PROGRESS_MAX = 300;
-type ProgressMap = Record<string, [position: number, duration: number, updatedAt: number]>;
-
-const progressId = (title: string, index: number) => `${normalizeTitle(title)}#${index}`;
-
-function readProgressMap(): ProgressMap {
-  try {
-    const v = JSON.parse(localStorage.getItem(PROGRESS_KEY) || '{}') as unknown;
-    return v && typeof v === 'object' ? (v as ProgressMap) : {};
-  } catch {
-    return {};
-  }
-}
-
-function readTvProgress(title: string, index: number): number {
-  return readProgressMap()[progressId(title, index)]?.[0] ?? 0;
-}
-
-function writeTvProgress(title: string, index: number, position: number, duration: number) {
-  if (!Number.isFinite(duration) || duration <= 0 || position < 5) return;
-  const map = readProgressMap();
-  const id = progressId(title, index);
-  // 片尾 30 秒内算看完：下次从头播
-  if (position > duration - 30) delete map[id];
-  else map[id] = [Math.floor(position), Math.floor(duration), Date.now()];
-  const keys = Object.keys(map);
-  if (keys.length > PROGRESS_MAX) {
-    keys
-      .sort((a, b) => map[a][2] - map[b][2])
-      .slice(0, keys.length - PROGRESS_MAX)
-      .forEach((k) => delete map[k]);
-  }
-  try {
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(map));
-  } catch {
-    /* 存储满了也不影响播放 */
-  }
-}
-
-function clearTvProgress(title: string, index: number) {
-  const map = readProgressMap();
-  delete map[progressId(title, index)];
-  try {
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(map));
-  } catch {
-    /* 忽略 */
-  }
-}
+// 18+（专区里播的、或在播线路是 18+ 源）只记在本机表，从不进共享观看历史。
 
 interface Candidate {
   source: SourceConfig;
@@ -242,6 +196,10 @@ export function TvWatch(props: TvWatchProps) {
   const [line, setLine] = useState<Line | null>(null);
   const lineRef = useRef(line);
   lineRef.current = line;
+  /** 18+：专区里播的，或在播线路是 18+ 源——进度只记在本机，不进共享观看历史 */
+  const isAdultNow = useCallback(() => !!propsRef.current.adultMode || !!lineRef.current?.source.isAdult, []);
+  // 换集、离开播放页：攒着的进度马上发给其他设备
+  useEffect(() => () => requestSyncFlush(), [index]);
   const [playUrl, setPlayUrl] = useState('');
   const [phase, setPhaseState] = useState<Phase>('racing');
   const phaseRef = useRef(phase);
@@ -624,10 +582,12 @@ export function TvWatch(props: TvWatchProps) {
     const onPause = () => {
       setPaused(true);
       setBuffering(false);
+      // 暂停：这一刻的进度马上发给其他设备（播放器自己的暂停回调先把进度记下来）
+      setTimeout(requestSyncFlush, 300);
     };
     const onPlay = () => setPaused(false);
     const onDuration = () => setDur(Number.isFinite(v.duration) ? v.duration : 0);
-    const onEnded = () => clearTvProgress(propsRef.current.title, propsRef.current.index);
+    const onEnded = () => clearTitleProgress(propsRef.current.title, propsRef.current.index, { adult: isAdultNow() });
     v.addEventListener('playing', onPlaying);
     v.addEventListener('waiting', onWaiting);
     v.addEventListener('timeupdate', onTime);
@@ -646,7 +606,7 @@ export function TvWatch(props: TvWatchProps) {
       v.removeEventListener('loadedmetadata', onDuration);
       v.removeEventListener('ended', onEnded);
     };
-  }, [video, bumpOsd, setPhase]);
+  }, [video, bumpOsd, setPhase, isAdultNow]);
 
   // —— 卡顿看门狗：每秒看一眼画面动没动（不依赖 waiting 事件：电视 WebView 上它时有时无，还会反复触发）——
   // 连续 STALL_SECONDS 秒不动 → 换线；一分钟内累计卡 CHOPPY_SECONDS 秒（走走停停）→ 也换
@@ -703,14 +663,17 @@ export function TvWatch(props: TvWatchProps) {
       initialPosRef.current = 0;
       return r;
     }
-    const saved = await propsRef.current.getSavedPosition().catch(() => 0);
-    return Math.max(saved, readTvProgress(propsRef.current.title, propsRef.current.index));
-  }, []);
+    const pr = propsRef.current;
+    // 按片名记的进度优先：它跟着片名走、各设备共用，最新；没有才用这条线路自己记的
+    const byTitle = readTitleProgress(pr.title, pr.index, { adult: isAdultNow() });
+    if (byTitle > 0) return byTitle;
+    return pr.getSavedPosition().catch(() => 0);
+  }, [isAdultNow]);
   const onProgress = useCallback((position: number, duration: number) => {
     const pr = propsRef.current;
     pr.onProgress(position, duration);
-    writeTvProgress(pr.title, pr.index, position, duration);
-  }, []);
+    writeTitleProgress(pr.title, pr.index, position, duration, { adult: isAdultNow(), sourceUrl: lineRef.current?.source.url });
+  }, [isAdultNow]);
   const onEnded = useCallback(() => propsRef.current.onEnded(), []);
   const onQuality = useCallback((h: number) => propsRef.current.onQuality(h), []);
   const onPlayerFail = useCallback((reason: string) => {

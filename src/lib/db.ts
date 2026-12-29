@@ -3,6 +3,9 @@ import type { SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
+import { HISTORY_CAP } from './shared-history';
+import { noteHistory, noteHistoryClear, noteHistoryDelete, syncEnabled } from './sync-queue';
+import { SHARED_PROGRESS_KEY, writeProgressMap } from './title-progress';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -96,8 +99,11 @@ db.version(3).stores({
   downloads: 'id, createdAt',
 });
 
-export const MAX_HISTORY = 100;
+export const MAX_HISTORY = HISTORY_CAP;
 export const MAX_SEARCH_HISTORY = 10;
+
+// 观看记录的写入都在这几个函数里：顺带记进共享观看历史的改动队列（lib/sync-queue.ts；
+// 服务端关了共享时什么都不记）。同步引擎把服务端的改动写回本表时直接写，不经过这里，所以不会反过来再发一遍。
 
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
@@ -110,6 +116,7 @@ export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<vo
     duration: entry.duration || existing?.duration || 0,
     timestamp: Date.now(),
   };
+  noteHistory(merged, true);
   await db.history.put(merged);
   // 淘汰最旧记录
   const count = await db.history.count();
@@ -129,18 +136,22 @@ export async function updateHistoryProgress(
   const existing = await db.history.get(id);
   if (!existing) return;
   if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
-  await db.history.update(id, {
-    playbackPosition: position,
-    duration,
-    timestamp: Date.now(),
-  });
+  const patch = { playbackPosition: position, duration, timestamp: Date.now() };
+  noteHistory({ ...existing, ...patch });
+  await db.history.update(id, patch);
 }
 
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {
-  await db.history.delete(`${sourceKey}_${vodId}`);
+  const id = `${sourceKey}_${vodId}`;
+  const existing = await db.history.get(id);
+  if (existing) noteHistoryDelete(existing.title);
+  await db.history.delete(id);
 }
 
 export async function clearAllHistory(): Promise<void> {
+  // 共享观看历史：清空也发给其他设备；开着时连共享的续播进度一起清（只记在本机的 18+ 进度不动）
+  if (syncEnabled() !== false) noteHistoryClear();
+  if (syncEnabled() === true) writeProgressMap(SHARED_PROGRESS_KEY, {});
   // 一并清进度表：否则从历史重新打开时可能取到已清空的旧进度
   await Promise.all([db.history.clear(), db.progress.clear()]);
 }

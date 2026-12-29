@@ -36,6 +36,8 @@ import {
   db,
 } from '@/lib/db';
 import { normalizeTitle } from '@/lib/cms-parser';
+import { requestSyncFlush, syncEnabled } from '@/lib/sync-queue';
+import { clearTitleProgress, readTitleProgress, writeTitleProgress } from '@/lib/title-progress';
 import type { SourceConfig } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -114,14 +116,18 @@ function WatchContent() {
     [router, searchParams, episodes, directUrl]
   );
 
-  // 进度恢复优先级：URL position 参数 > IndexedDB 记录
+  // 进度恢复优先级：URL position 参数 > 共享的按片名进度（开着共享观看历史时：别的设备看到哪接着看）> IndexedDB 记录
   const getRestorePosition = useCallback(async () => {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) return urlPos;
     if (!vodId) return 0;
+    if (syncEnabled() === true) {
+      const byTitle = readTitleProgress(videoTitle, currentIndex, { adult: adultMode || !!source?.isAdult });
+      if (byTitle > 0) return byTitle;
+    }
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
     return entry?.position ?? 0;
-  }, [searchParams, sourceKey, vodId, currentIndex]);
+  }, [searchParams, sourceKey, vodId, currentIndex, videoTitle, adultMode, source?.isAdult]);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
@@ -159,10 +165,27 @@ function WatchContent() {
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         if (!adultMode) updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+        // 按片名记的进度（各设备共用）：电视播放页自己记（它知道在播的是哪条线路）
+        if (!isTv) {
+          writeTitleProgress(videoTitle, currentIndex, position, duration, {
+            adult: adultMode || !!source?.isAdult,
+            sourceUrl: source?.url,
+          });
+        }
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl, adultMode]
+    [sourceKey, vodId, currentIndex, currentUrl, adultMode, isTv, videoTitle, source?.isAdult, source?.url]
   );
+  // 暂停：这一刻的进度马上发给其他设备（共享观看历史）
+  const handlePause = useCallback(
+    (position: number, duration: number) => {
+      handleProgress(position, duration);
+      requestSyncFlush();
+    },
+    [handleProgress]
+  );
+  // 离开播放页：攒着的进度马上发出去
+  useEffect(() => () => requestSyncFlush(), []);
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -172,10 +195,11 @@ function WatchContent() {
 
   const handleEnded = useCallback(() => {
     if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    if (vodId) clearTitleProgress(videoTitle, currentIndex, { adult: adultMode || !!source?.isAdult });
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, videoTitle, adultMode, source?.isAdult]);
 
   // Alt+←/→ 集数切换快捷键
   useEffect(() => {
@@ -358,7 +382,7 @@ function WatchContent() {
                   nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
-                  onPause={handleProgress}
+                  onPause={handlePause}
                   onEnded={handleEnded}
                   hasPrevEpisode={currentIndex > 0}
                   hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}

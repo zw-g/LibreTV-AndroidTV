@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { LivePlayer } from './live-player';
 import { SmartImage } from './smart-image';
 import { buildSearchIndex, searchChannels, type SearchEntry } from '@/lib/live-search';
+import { SYNC_EVENT, noteLiveFav, noteLiveRecent } from '@/lib/sync-queue';
 import type { LiveCatalog, LiveCatalogChannel } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -227,6 +228,16 @@ export function TvLive() {
   const [recentIds, setRecentIds] = useState<string[]>(() => readStrings(RECENT_KEY));
   const lineMem = useRef<Record<string, string>>(readJson<Record<string, string>>(LINE_KEY, {}));
   const favSet = useMemo(() => new Set(favIds), [favIds]);
+  // 收藏和最近看各设备共用（共享观看历史）：别的电视改了，这里跟着变
+  useEffect(() => {
+    const onSync = (e: Event) => {
+      const changed = (e as CustomEvent<{ f?: boolean; r?: boolean }>).detail;
+      if (changed?.f) setFavIds(readStrings(FAV_KEY));
+      if (changed?.r) setRecentIds(readStrings(RECENT_KEY));
+    };
+    window.addEventListener(SYNC_EVENT, onSync);
+    return () => window.removeEventListener(SYNC_EVENT, onSync);
+  }, []);
 
   const byId = useMemo(() => new Map((data?.channels ?? []).map((c) => [c.id, c])), [data]);
   const byCat = useMemo(() => {
@@ -376,6 +387,7 @@ export function TvLive() {
       const nextRecent = [current.ch.id, ...readStrings(RECENT_KEY).filter((x) => x !== current.ch.id)].slice(0, RECENT_MAX);
       writeJson(RECENT_KEY, nextRecent);
       setRecentIds(nextRecent);
+      noteLiveRecent(current.ch.id);
     }, playingRef.current && quickZap.current ? ZAP_SETTLE_MS : 0);
     return () => {
       if (zapTimer.current) clearTimeout(zapTimer.current);
@@ -468,6 +480,7 @@ export function TvLive() {
     const next = on ? [...favIds, ch.id] : favIds.filter((x) => x !== ch.id);
     setFavIds(next);
     writeJson(FAV_KEY, next);
+    noteLiveFav(ch.id, on);
     flash(on ? `★ 已收藏「${ch.name}」` : `已取消收藏「${ch.name}」`);
     // 正在收藏里换台、又把这个台取消了：回到它自己的分类里换台
     if (!on && current && current.ch.id === ch.id && current.group === 'fav') setCurrent({ ch: current.ch, group: ch.cat });

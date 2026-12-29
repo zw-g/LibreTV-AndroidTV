@@ -7,6 +7,7 @@ import { AuthProvider } from './auth';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { TvKeyRepeatGuard } from './tv-key-repeat';
+import { SharedHistorySync } from './shared-history-sync';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
@@ -53,7 +54,11 @@ export function Providers({ children }: { children: ReactNode }) {
           <GlobalDownloadManager />
           {/* 电视：按住方向键时一行一行走（每行停一下），不让焦点跑在画面前面 */}
           <TvKeyRepeatGuard />
-          <AuthProvider>{children}</AuthProvider>
+          <AuthProvider>
+            {/* 各设备共用一份观看记录 / 续播进度 / 直播收藏（登录后、服务端开着时才同步） */}
+            <SharedHistorySync />
+            {children}
+          </AuthProvider>
         </ToastProvider>
       </ThemeProvider>
     </QueryClientProvider>

@@ -1,0 +1,428 @@
+'use client';
+
+import { db } from './db';
+import { useAppStore } from './store';
+import type { SourceConfig } from './types';
+import {
+  buildSeed,
+  normalizeSourceUrl,
+  planApply,
+  type HistoryRow,
+  type LocalData,
+  type Pull,
+  type PullRecord,
+  type Seed,
+  type SourceClass,
+  type SyncOp,
+  type TitleProgressMap,
+} from './shared-history';
+import {
+  SYNC_EVENT,
+  ackOps,
+  dropOps,
+  pendingOps,
+  saveSyncState,
+  setSyncClassifier,
+  setSyncEnabled,
+  setSyncListener,
+  setSyncPosition,
+  syncState,
+} from './sync-queue';
+import { LOCAL_PROGRESS_KEY, SHARED_PROGRESS_KEY, capProgressMap, readProgressMap, writeProgressMap } from './title-progress';
+
+/**
+ * 共享观看历史：同步引擎（浏览器端）。规则在 lib/shared-history.ts，本机改动队列在 lib/sync-queue.ts。
+ *
+ * 什么时候同步：
+ * - 推送：有改动时，播放中最多每 12 秒一次；暂停、换集、离开播放页、删记录 / 清空、收藏、页面切到后台时马上发；
+ * - 拉取：App 打开、回到前台时马上拉，开着时每 20 秒拉一次增量；页面在后台不拉；每次推送也顺带拉回来。
+ * 服务器连不上：本机照常记（和以前一样），改动攒在队列里，连上了再发；失败按 15 秒起倍增、最长 2 分钟重试。
+ * 第一次同步：先把本机原有数据整份传上去（服务端存成备份文件），再并进共享数据，然后才应用服务端的数据。
+ */
+
+export const LIVE_FAV_KEY = 'libretv-tv-live-fav';
+export const LIVE_RECENT_KEY = 'libretv-tv-live-recent';
+
+const PULL_MS = 20_000;
+const PUSH_MIN_MS = 12_000;
+const BACKOFF_MS = [15_000, 30_000, 60_000, 120_000];
+/** 回到前台 / 窗口获得焦点时，距上次拉取不到这么久就不再拉 */
+const FOCUS_PULL_MIN_MS = 5_000;
+const BATCH_OPS = 200;
+/** 页面关闭时用 keepalive 发：浏览器限制 64KB */
+const KEEPALIVE_BYTES = 60_000;
+/** 首次同步备份里按线路记的进度最多带这么多条（最新的） */
+const BACKUP_PROGRESS_MAX = 5000;
+
+class SyncHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+interface PushResponse extends Pull {
+  acks?: Record<number, boolean>;
+  truth?: PullRecord[];
+  reseed?: boolean;
+  snapshot?: string;
+}
+
+const E: {
+  running: boolean;
+  envSources: SourceConfig[];
+  timer: ReturnType<typeof setTimeout> | null;
+  timerAt: number;
+  busy: boolean;
+  again: 'urgent' | 'normal' | null;
+  lastPush: number;
+  lastPull: number;
+  lastTry: number;
+  failures: number;
+  paused: boolean;
+  cleanup: (() => void) | null;
+} = {
+  running: false,
+  envSources: [],
+  timer: null,
+  timerAt: 0,
+  busy: false,
+  again: null,
+  lastPush: 0,
+  lastPull: 0,
+  lastTry: 0,
+  failures: 0,
+  paused: false,
+  cleanup: null,
+};
+
+// —— 源：认出 18+ / 换成本机的 key ——
+
+function knownSources(): SourceConfig[] {
+  const st = useAppStore.getState();
+  return [...E.envSources, ...st.envSources, ...st.customAPIs];
+}
+
+/** 普通源 shared；18+ 源 adult；本机认不出来（比如已经从片源文件里删掉）unknown——只有 shared 的才共享 */
+export function classifySource(sourceKey: string, sourceUrl?: string): SourceClass {
+  const list = knownSources();
+  const url = normalizeSourceUrl(sourceUrl);
+  const matches = url ? list.filter((s) => normalizeSourceUrl(s.url) === url) : list.filter((s) => s.key === sourceKey);
+  if (matches.length === 0) return 'unknown';
+  return matches.some((s) => s.isAdult) ? 'adult' : 'shared';
+}
+
+/** 别的设备记的源 key 换成本机的（按源地址对上；对不上就原样） */
+function remapKey(sourceKey: string, sourceUrl?: string): string {
+  const url = normalizeSourceUrl(sourceUrl);
+  if (!url) return sourceKey;
+  const matches = knownSources().filter((s) => normalizeSourceUrl(s.url) === url);
+  if (matches.length === 0) return sourceKey;
+  return (matches.find((s) => s.key === sourceKey) ?? matches[0]).key;
+}
+
+/** 按线路记的进度键 `${sourceKey}_${vodId}_${集}`：属于哪个源 */
+function classifyProgressKey(key: string): SourceClass {
+  const owner = knownSources()
+    .filter((s) => key.startsWith(`${s.key}_`))
+    .sort((a, b) => b.key.length - a.key.length)[0];
+  if (!owner) return 'unknown';
+  return owner.isAdult ? 'adult' : 'shared';
+}
+
+// —— 本机数据 ——
+
+function readStrings(key: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJson(key: string, v: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* 存不下也不影响看 */
+  }
+}
+
+const isTv = () => typeof navigator !== 'undefined' && /LibreTV-TV/.test(navigator.userAgent);
+const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+async function call<T>(method: 'GET' | 'POST', body?: unknown, query = '', keepalive = false): Promise<T> {
+  const res = await fetch(`/api/sync${query}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store',
+    credentials: 'same-origin',
+    keepalive,
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      msg = ((await res.json()) as { error?: string }).error || msg;
+    } catch {
+      /* 不是 JSON */
+    }
+    throw new SyncHttpError(res.status, msg);
+  }
+  return (await res.json()) as T;
+}
+
+// —— 应用服务端的改动 ——
+
+async function applyRemote(remote: Pull, truth?: PullRecord[]): Promise<void> {
+  const s = syncState();
+  const plan = await db.transaction('rw', db.history, db.progress, async () => {
+    const local: LocalData = {
+      rows: (await db.history.toArray()) as HistoryRow[],
+      titleMap: readProgressMap(SHARED_PROGRESS_KEY),
+      fav: readStrings(LIVE_FAV_KEY),
+      recent: readStrings(LIVE_RECENT_KEY),
+    };
+    const p = planApply(local, remote, { me: s.device, pending: pendingOps(), remapKey, classify: classifySource, truth });
+    if (p.rowsDelete.length > 0) await db.history.bulkDelete(p.rowsDelete);
+    if (p.rowsPut.length > 0) await db.history.bulkPut(p.rowsPut);
+    if (p.clearDbProgress) await db.progress.clear();
+    return p;
+  });
+  if (plan.changed.p) writeProgressMap(SHARED_PROGRESS_KEY, plan.titleMap);
+  if (plan.changed.f) writeJson(LIVE_FAV_KEY, plan.fav);
+  if (plan.changed.r) writeJson(LIVE_RECENT_KEY, plan.recent);
+  setSyncPosition({ rev: remote.rev, epoch: remote.epoch });
+  E.lastPull = Date.now();
+  const { changed } = plan;
+  if (changed.h || changed.p || changed.f || changed.r) window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: changed }));
+}
+
+/** 服务端数据换了一份（被删掉重来）：忘掉同步进度，用本机数据重新做首次同步 */
+function reseed(): void {
+  setSyncPosition({ seeded: false, epoch: undefined, rev: 0 });
+}
+
+// —— 首次同步 ——
+
+async function firstSync(): Promise<void> {
+  const s = syncState();
+  const local: LocalData = {
+    rows: (await db.history.toArray()) as HistoryRow[],
+    titleMap: readProgressMap(SHARED_PROGRESS_KEY),
+    fav: readStrings(LIVE_FAV_KEY),
+    recent: readStrings(LIVE_RECENT_KEY),
+  };
+  const r = buildSeed(local, classifySource);
+  const allProgress = await db.progress.orderBy('updatedAt').reverse().limit(BACKUP_PROGRESS_MAX).toArray();
+  const progress = allProgress.filter((e) => classifyProgressKey(e.key) === 'shared');
+  // 说不清来历的旧进度（可能是 18+ 专区里播的）挪到本机表：照样能续播，但不上传
+  if (Object.keys(r.keepLocal).length > 0) {
+    const localMap: TitleProgressMap = readProgressMap(LOCAL_PROGRESS_KEY);
+    for (const [k, e] of Object.entries(r.keepLocal)) if (!localMap[k] || localMap[k][2] < e[2]) localMap[k] = e;
+    writeProgressMap(LOCAL_PROGRESS_KEY, capProgressMap(localMap));
+    writeProgressMap(SHARED_PROGRESS_KEY, r.shared);
+  }
+  const seqAtSeed = s.seq;
+  const seed: Seed = r.seed;
+  const res = await call<PushResponse>('POST', {
+    device: s.device,
+    since: 0,
+    now: Date.now(),
+    tv: isTv(),
+    seed,
+    backup: { history: r.backupRows, titleProgress: r.shared, progress, fav: local.fav, recent: local.recent },
+    excluded: { ...r.excluded, progressRows: allProgress.length - progress.length },
+  });
+  // 首次同步之前攒下的改动都已经在本机数据里了，跟着这次一起上去了
+  dropOps((o) => o.seq <= seqAtSeed);
+  setSyncPosition({ seeded: true, epoch: res.epoch, rev: 0 });
+  await applyRemote(res);
+}
+
+// —— 推送 / 拉取 ——
+
+/** 要发的改动（按顺序）；18+、认不出来源的观看记录在这里再拦一次 */
+function outgoing(): SyncOp[] {
+  const out: SyncOp[] = [];
+  const drop = new Set<SyncOp>();
+  for (const op of [...pendingOps().values()].sort((a, b) => a.seq - b.seq)) {
+    if (op.kind === 'h' && op.v && !Array.isArray(op.v) && classifySource(op.v.sourceKey, op.v.sourceUrl) !== 'shared') {
+      drop.add(op);
+      continue;
+    }
+    if (op.kind === 'p' && op.u && classifySource('', op.u) === 'adult') {
+      drop.add(op);
+      continue;
+    }
+    out.push(op);
+  }
+  if (drop.size > 0) dropOps((o) => drop.has(o));
+  return out;
+}
+
+async function push(keepalive = false): Promise<void> {
+  const s = syncState();
+  let ops = outgoing().slice(0, BATCH_OPS);
+  if (ops.length === 0) return keepalive ? undefined : pullOnly();
+  const body = (list: SyncOp[]) => ({ device: s.device, epoch: s.epoch, since: s.rev, now: Date.now(), tv: isTv(), ops: list });
+  if (keepalive) while (ops.length > 1 && JSON.stringify(body(ops)).length > KEEPALIVE_BYTES) ops = ops.slice(0, Math.ceil(ops.length / 2));
+  E.lastPush = Date.now();
+  const res = await call<PushResponse>('POST', body(ops), '', keepalive);
+  if (res.reseed) {
+    reseed();
+    return;
+  }
+  ackOps(ops, res.acks);
+  await applyRemote(res, res.truth);
+}
+
+async function pullOnly(): Promise<void> {
+  const s = syncState();
+  const res = await call<Pull>('GET', undefined, `?since=${s.rev}&epoch=${encodeURIComponent(s.epoch ?? '')}`);
+  if (s.epoch && res.epoch !== s.epoch) {
+    reseed();
+    return;
+  }
+  await applyRemote(res);
+}
+
+// —— 调度 ——
+
+function clearTimer(): void {
+  if (E.timer) clearTimeout(E.timer);
+  E.timer = null;
+  E.timerAt = 0;
+}
+
+function setTimer(ms: number): void {
+  clearTimer();
+  E.timerAt = Date.now() + ms;
+  E.timer = setTimeout(() => {
+    E.timer = null;
+    E.timerAt = 0;
+    void cycle(false);
+  }, ms);
+}
+
+/** 下一次该在多久之后：失败了按退避；有改动等节流到点；没改动 20 秒后拉一次 */
+function nextDelay(): number {
+  const now = Date.now();
+  if (E.failures > 0) return Math.max(1000, E.lastTry + BACKOFF_MS[Math.min(E.failures - 1, BACKOFF_MS.length - 1)] - now);
+  if (pendingOps().size > 0) return Math.max(1000, E.lastPush + PUSH_MIN_MS - now);
+  return Math.max(1000, E.lastPull + PULL_MS - now);
+}
+
+async function cycle(urgent: boolean, keepalive = false): Promise<void> {
+  if (!E.running || E.paused) return;
+  if (E.busy) {
+    E.again = urgent || E.again === 'urgent' ? 'urgent' : 'normal';
+    return;
+  }
+  // 页面在后台：只把攒着的改动发出去（keepalive），不拉取
+  const background = keepalive || hidden();
+  E.busy = true;
+  clearTimer();
+  E.lastTry = Date.now();
+  try {
+    const s = syncState();
+    if (!s.seeded || !s.epoch) {
+      if (!background) await firstSync();
+    } else if (pendingOps().size > 0 && (urgent || background || Date.now() - E.lastPush >= PUSH_MIN_MS)) {
+      await push(background);
+    } else if (!background) {
+      await pullOnly();
+    }
+    E.failures = 0;
+  } catch (err) {
+    if (err instanceof SyncHttpError && err.status === 404) {
+      // 服务端关了共享：以后和以前一样各记各的
+      stopSync();
+      setSyncEnabled(false);
+      return;
+    }
+    if (err instanceof SyncHttpError && (err.status === 401 || err.status === 503)) {
+      // 登录过期：不打扰（不弹登录框），等重新登录后再同步
+      E.paused = true;
+      return;
+    }
+    E.failures += 1;
+  } finally {
+    E.busy = false;
+    if (E.running && !E.paused) {
+      const again = E.again;
+      E.again = null;
+      if (again && E.failures === 0) void cycle(again === 'urgent');
+      else if (!hidden()) setTimer(nextDelay());
+    }
+  }
+}
+
+/** 队列里来了新改动 */
+function onNote(urgent: boolean): void {
+  if (!E.running || E.paused) return;
+  if (urgent && E.failures === 0) {
+    void cycle(true);
+    return;
+  }
+  if (hidden()) return;
+  const due = nextDelay();
+  if (!E.timer || E.timerAt > Date.now() + due) setTimer(due);
+}
+
+/**
+ * 开始同步（登录了、服务端开着共享时由 SharedHistorySync 调用）。
+ * envSources：服务端预置的源（/api/status 的 defaultSources，带 18+ 标记）。
+ */
+export function startSync(envSources: SourceConfig[]): void {
+  E.envSources = envSources;
+  E.paused = false;
+  setSyncEnabled(true);
+  setSyncClassifier(classifySource);
+  setSyncListener(onNote);
+  if (E.running) {
+    void cycle(true);
+    return;
+  }
+  E.running = true;
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      saveSyncState(true);
+      clearTimer();
+      void cycle(true, true);
+    } else {
+      void cycle(true);
+    }
+  };
+  const onPageHide = () => {
+    saveSyncState(true);
+    void cycle(true, true);
+  };
+  const onWake = () => {
+    if (!hidden() && Date.now() - E.lastPull > FOCUS_PULL_MIN_MS) void cycle(false);
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onWake);
+  window.addEventListener('focus', onWake);
+  window.addEventListener('online', onWake);
+  E.cleanup = () => {
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onWake);
+    window.removeEventListener('focus', onWake);
+    window.removeEventListener('online', onWake);
+  };
+  void cycle(true);
+}
+
+export function stopSync(): void {
+  E.running = false;
+  clearTimer();
+  E.cleanup?.();
+  E.cleanup = null;
+  setSyncListener(null);
+}
