@@ -32,3 +32,25 @@ describe('TV: OK on a search card carries on from the history (what the page did
     expect(okOn(groups, '2023', [rowOf('狂飙', 'sub_x_9_99', 7, 1), rowOf('繁花', 'env_1_5', 2, 2)])).toBe(8);
   });
 });
+
+describe('TV: OK on a search card finds the shared row when same-name cards exist (S2)', () => {
+  it('繁花: sources disagree on the year (2023, 2024, none); the row is on the no-year line the race picked', () => {
+    const groups = aggregateResults([hit('繁花', 'env_1', '11', '2023'), hit('繁花', 'env_4', '44', '2023'), hit('繁花', 'env_6', '66', '2024'), hit('繁花', 'sub_x_2', '22')]);
+    expect(groups.map((g) => `${g.year ?? '-'} ${g.items.length}`).sort()).toEqual(['- 1', '2023 2', '2024 1']);
+    const row = rowOf('繁花', 'sub_x_2_22', 4, 2);
+    expect(okOn(groups, '2023', [row])).toBe(5);
+    expect(okOn(groups, undefined, [row])).toBe(5);
+  });
+
+  it('the row came from another TV on a line that is in none of these cards', () => {
+    const groups = aggregateResults([hit('繁花', 'env_1', '11', '2023'), hit('繁花', 'env_6', '66', '2024')]);
+    expect(okOn(groups, '2023', [rowOf('繁花', 'sub_y_7_70', 8, 3)])).toBe(9);
+  });
+
+  it('西游记: a real remake stays apart (the row sits on a line of the card with the other year)', () => {
+    const groups = aggregateResults([hit('西游记', 'env_1', '1', '1986'), hit('西游记', 'env_2', '2', '2010'), hit('西游记', 'env_3', '3', '1986')]);
+    const row = rowOf('西游记', 'env_3_3', 9, 1, { totalEpisodes: 25, playbackPosition: 100 });
+    expect(okOn(groups, '2010', [row])).toBe(1);
+    expect(okOn(groups, '1986', [row])).toBe(10);
+  });
+});
