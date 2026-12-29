@@ -382,13 +382,14 @@ export const useAppStore = create<AppState>()(
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
-        // 成人内容过滤开启时，勾着的预置站变成了 18+（片源文件里给它加了 [18+]）：取消勾选
-        const adultNow = get().yellowFilter ? new Set(list.filter((s) => s.isAdult).map((s) => s.key)) : null;
-        const kept = adultNow ? get().selectedKeys.filter((k) => !adultNow.has(k)) : get().selectedKeys;
+        // 这里不取消已有的勾选，18+ 的也不取消：服务端有一次读不了 source-keys.json 时按位置编号，一个普通站的
+        // key 那一次可能指着 18+ 站，在这里取消就永远丢了（它在 envKeysSeen 里，不会再自动勾上）。勾着的站后来
+        // 加了 [18+] 也照旧勾着：成人内容过滤开着时普通搜索不问 18+ 的站，不管勾没勾（lib/search-guard.ts）；
+        // 打开过滤时 updateSettings 取消 18+ 的勾选，过滤开着时也勾不上 18+ 的站（toggleSourceSelected）
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...kept, ...toSelect],
+          selectedKeys: [...get().selectedKeys, ...toSelect],
         });
       },
 
