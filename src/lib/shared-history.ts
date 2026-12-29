@@ -264,6 +264,18 @@ export function normalizeSourceUrl(u: string | undefined): string {
   return (u || '').trim().replace(/\/+$/, '');
 }
 
+/**
+ * 一个源地址在这些源里算什么：普通源 shared；18+ 源 adult；不在里面（或者没有地址）unknown——说不清是不是 18+，
+ * 和 18+ 一样不共享。只按地址认：源 key（env_<i>、sub_<hash>_<i>）是源在列表里的位置，片源文件一改就对不上了
+ */
+export function classifySourceUrl(sourceUrl: string | undefined, lists: readonly { url: string; isAdult?: boolean }[]): SourceClass {
+  const url = normalizeSourceUrl(sourceUrl);
+  if (!url) return 'unknown';
+  const matches = lists.filter((s) => normalizeSourceUrl(s.url) === url);
+  if (matches.length === 0) return 'unknown';
+  return matches.some((s) => s.isAdult) ? 'adult' : 'shared';
+}
+
 export function cleanHistoryValue(v: unknown): HistoryValue | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;

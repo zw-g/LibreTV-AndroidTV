@@ -37,7 +37,7 @@ import {
 } from '@/lib/db';
 import { normalizeTitle } from '@/lib/cms-parser';
 import { requestSyncFlush, syncEnabled } from '@/lib/sync-queue';
-import { clearTitleProgress, readTitleProgress, writeTitleProgress } from '@/lib/title-progress';
+import { clearTitleProgress, progressStaysLocal, readTitleProgress, writeTitleProgress } from '@/lib/title-progress';
 import type { SourceConfig } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -79,6 +79,8 @@ function WatchContent() {
     url: searchParams.get('sourceUrl') || undefined,
     detail: searchParams.get('detail') || undefined,
   });
+  // 续播进度只记在本机：18+，或者这台设备不知道这个源是普通源（已经从片源文件里删掉的、别的设备上才有的）
+  const progressLocal = progressStaysLocal(adultMode, source, [...store.envSources, ...store.customAPIs]);
 
   // 详情查询：无 id（纯直连链接分享）时跳过
   const detailQuery = useQuery({
@@ -168,13 +170,13 @@ function WatchContent() {
         // 按片名记的进度（各设备共用）：电视播放页自己记（它知道在播的是哪条线路）；服务端关了共享时电脑上不记（和以前一样）
         if (!isTv && syncEnabled() !== false) {
           writeTitleProgress(videoTitle, currentIndex, position, duration, {
-            adult: adultMode || !!source?.isAdult,
+            adult: progressLocal,
             sourceUrl: source?.url,
           });
         }
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl, adultMode, isTv, videoTitle, source?.isAdult, source?.url]
+    [sourceKey, vodId, currentIndex, currentUrl, adultMode, isTv, videoTitle, progressLocal, source?.url]
   );
   // 暂停：这一刻的进度马上发给其他设备（共享观看历史）
   const handlePause = useCallback(
@@ -195,11 +197,11 @@ function WatchContent() {
 
   const handleEnded = useCallback(() => {
     if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
-    if (vodId) clearTitleProgress(videoTitle, currentIndex, { adult: adultMode || !!source?.isAdult });
+    if (vodId) clearTitleProgress(videoTitle, currentIndex, { adult: progressLocal });
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, videoTitle, adultMode, source?.isAdult]);
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, videoTitle, progressLocal]);
 
   // Alt+←/→ 集数切换快捷键
   useEffect(() => {

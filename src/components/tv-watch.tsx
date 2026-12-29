@@ -24,7 +24,7 @@ import {
 } from '@/lib/race';
 import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
 import { requestSyncFlush, syncEnabled } from '@/lib/sync-queue';
-import { clearTitleProgress, readTitleProgress, resumePosition, writeTitleProgress } from '@/lib/title-progress';
+import { clearTitleProgress, progressStaysLocal, readTitleProgress, resumePosition, writeTitleProgress } from '@/lib/title-progress';
 import type { QualityEntry, RaceResult, SearchResponse, SearchResultItem, SourceConfig } from '@/lib/types';
 import { cn, formatTime, validateSourceUrl } from '@/lib/utils';
 
@@ -196,8 +196,18 @@ export function TvWatch(props: TvWatchProps) {
   const [line, setLine] = useState<Line | null>(null);
   const lineRef = useRef(line);
   lineRef.current = line;
-  /** 18+：专区里播的，或在播线路是 18+ 源——进度只记在本机，不进共享观看历史 */
+  /** 18+：专区里播的，或在播线路是 18+ 源——续播时只看本机表 */
   const isAdultNow = useCallback(() => !!propsRef.current.adultMode || !!lineRef.current?.source.isAdult, []);
+  /**
+   * 进度只记在本机（写、清），不进共享观看历史：18+，或者在播线路的源这台设备不知道是普通源
+   * （观看历史里按记录的地址打开的、已经从片源文件里删掉的源，说不清是不是 18+）
+   */
+  const listsRef = useRef<SourceConfig[]>([]);
+  listsRef.current = [...envSources, ...customAPIs];
+  const progressLocalNow = useCallback(
+    () => progressStaysLocal(!!propsRef.current.adultMode, lineRef.current?.source, listsRef.current),
+    []
+  );
   // 换集、离开播放页：攒着的进度马上发给其他设备（等播放器卸载时记下最后的进度之后）
   useEffect(() => () => void setTimeout(requestSyncFlush, 300), [index]);
   const [playUrl, setPlayUrl] = useState('');
@@ -587,7 +597,7 @@ export function TvWatch(props: TvWatchProps) {
     };
     const onPlay = () => setPaused(false);
     const onDuration = () => setDur(Number.isFinite(v.duration) ? v.duration : 0);
-    const onEnded = () => clearTitleProgress(propsRef.current.title, propsRef.current.index, { adult: isAdultNow() });
+    const onEnded = () => clearTitleProgress(propsRef.current.title, propsRef.current.index, { adult: progressLocalNow() });
     v.addEventListener('playing', onPlaying);
     v.addEventListener('waiting', onWaiting);
     v.addEventListener('timeupdate', onTime);
@@ -606,7 +616,7 @@ export function TvWatch(props: TvWatchProps) {
       v.removeEventListener('loadedmetadata', onDuration);
       v.removeEventListener('ended', onEnded);
     };
-  }, [video, bumpOsd, setPhase, isAdultNow]);
+  }, [video, bumpOsd, setPhase, progressLocalNow]);
 
   // —— 卡顿看门狗：每秒看一眼画面动没动（不依赖 waiting 事件：电视 WebView 上它时有时无，还会反复触发）——
   // 连续 STALL_SECONDS 秒不动 → 换线；一分钟内累计卡 CHOPPY_SECONDS 秒（走走停停）→ 也换
@@ -674,8 +684,8 @@ export function TvWatch(props: TvWatchProps) {
   const onProgress = useCallback((position: number, duration: number) => {
     const pr = propsRef.current;
     pr.onProgress(position, duration);
-    writeTitleProgress(pr.title, pr.index, position, duration, { adult: isAdultNow(), sourceUrl: lineRef.current?.source.url });
-  }, [isAdultNow]);
+    writeTitleProgress(pr.title, pr.index, position, duration, { adult: progressLocalNow(), sourceUrl: lineRef.current?.source.url });
+  }, [progressLocalNow]);
   const onEnded = useCallback(() => propsRef.current.onEnded(), []);
   const onQuality = useCallback((h: number) => propsRef.current.onQuality(h), []);
   const onPlayerFail = useCallback((reason: string) => {

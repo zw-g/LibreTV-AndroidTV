@@ -1,19 +1,20 @@
-import { FINISHED_TAIL_S, PROGRESS_CAP, progressKey, type TitleProgressEntry, type TitleProgressMap } from './shared-history';
+import { FINISHED_TAIL_S, PROGRESS_CAP, classifySourceUrl, progressKey, type TitleProgressEntry, type TitleProgressMap } from './shared-history';
 import { noteTitleProgress, noteTitleProgressDelete } from './sync-queue';
 
 /**
  * 续播进度（按「片名 + 集」记）：换了线路也能接着播。以前在 tv-watch.tsx 里，现在电视和电脑浏览器共用。
  *
  * - 共享表 libretv-tv-progress：普通片子，开着共享观看历史时各设备共用（键名沿用电视上原来的，老数据还在）；
- * - 本机表 libretv-tv-progress-local：18+（专区里播的、或在播线路是 18+ 源）和首次同步时说不清来历的旧条目，
- *   只留在这台设备上、从不上传。在写入时就分开，所以共享开不开、以后开，18+ 都不会进共享表。
+ * - 本机表 libretv-tv-progress-local：18+（专区里播的、或在播线路是 18+ 源）、在这台设备不知道是普通源的线路上
+ *   播的（已经从片源文件里删掉的源、只有别的设备上才有的源）和首次同步时说不清来历的旧条目，只留在这台设备上、
+ *   从不上传。在写入时就分开，所以共享开不开、以后开，18+ 都不会进共享表。
  */
 
 export const SHARED_PROGRESS_KEY = 'libretv-tv-progress';
 export const LOCAL_PROGRESS_KEY = 'libretv-tv-progress-local';
 
 export interface TitleProgressOptions {
-  /** 18+：专区里播的，或在播线路是 18+ 源 */
+  /** 只记在本机表：18+（专区里播的，或在播线路是 18+ 源）、这台设备不知道是普通源的线路（见 progressStaysLocal） */
   adult: boolean;
   /** 在播线路的源地址（随进度一起发给服务端，服务端再挡一次 18+） */
   sourceUrl?: string;
@@ -82,6 +83,19 @@ const entryPosition = (e: TitleProgressEntry | undefined): number | undefined =>
   Array.isArray(e) && typeof e[0] === 'number' ? e[0] : undefined;
 
 /**
+ * 在播的这条线路上记的续播进度只留在这台设备上（本机表，不进共享）：18+ 专区里播的、18+ 源，以及这台设备
+ * 不知道是普通源的——已经从片源文件里删掉的源（可能原来标着 [18+]）、只有别的设备上才有的源（说不清是不是 18+）。
+ * 两个播放页（电视、电脑）写进度、清进度都按它。lists：这台设备的源（预置的、订阅的、自己加的）
+ */
+export function progressStaysLocal(
+  adultMode: boolean,
+  line: { url?: string; isAdult?: boolean } | null | undefined,
+  lists: readonly { url: string; isAdult?: boolean }[]
+): boolean {
+  return adultMode || !!line?.isAdult || classifySourceUrl(line?.url, lists) !== 'shared';
+}
+
+/**
  * 续播从哪开始。shared：开着共享观看历史时，按片名记的是各设备里最新的一次（哪怕比这条线路自己记的靠前，
  * 比如别的电视从头重看了），以它为准；没开时和以前一样取两者较大的。
  */
@@ -90,11 +104,18 @@ export function resumePosition(byTitle: number, byLine: number, shared: boolean)
   return Math.max(byTitle, byLine);
 }
 
-/** 这部片这一集上次看到哪（秒）；没有记录返回 0。18+ 只看本机表 */
+/**
+ * 这部片这一集上次看到哪（秒）；没有记录返回 0。18+ 只看本机表。
+ * 别的线路：共享表和本机表（这台设备在别处的源上看的、首次同步时留下的旧条目）都有时取更新的那个
+ */
 export function readTitleProgress(title: string, index: number, opts: Pick<TitleProgressOptions, 'adult'>): number {
   const id = progressKey(title, index);
-  if (opts.adult) return entryPosition(readProgressMap(LOCAL_PROGRESS_KEY)[id]) ?? 0;
-  return entryPosition(readProgressMap(SHARED_PROGRESS_KEY)[id]) ?? entryPosition(readProgressMap(LOCAL_PROGRESS_KEY)[id]) ?? 0;
+  const local = readProgressMap(LOCAL_PROGRESS_KEY)[id];
+  if (opts.adult) return entryPosition(local) ?? 0;
+  const shared = readProgressMap(SHARED_PROGRESS_KEY)[id];
+  const newer = (a: TitleProgressEntry | undefined, b: TitleProgressEntry | undefined) =>
+    entryPosition(a) === undefined ? b : entryPosition(b) === undefined ? a : (b?.[2] ?? 0) > (a?.[2] ?? 0) ? b : a;
+  return entryPosition(newer(shared, local)) ?? 0;
 }
 
 /** 记进度：片尾 FINISHED_TAIL_S 秒内算看完（删掉这一条，下次从头播） */

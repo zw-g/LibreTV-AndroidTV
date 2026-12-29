@@ -5,6 +5,7 @@ import { useAppStore } from './store';
 import type { SourceConfig } from './types';
 import {
   buildSeed,
+  classifySourceUrl,
   normalizeSourceUrl,
   planApply,
   type HistoryRow,
@@ -113,11 +114,7 @@ function knownSources(): SourceConfig[] {
  * 没有地址的（很早以前的记录）一律算认不出来。
  */
 export function classifySource(_sourceKey: string, sourceUrl?: string): SourceClass {
-  const url = normalizeSourceUrl(sourceUrl);
-  if (!url) return 'unknown';
-  const matches = knownSources().filter((s) => normalizeSourceUrl(s.url) === url);
-  if (matches.length === 0) return 'unknown';
-  return matches.some((s) => s.isAdult) ? 'adult' : 'shared';
+  return classifySourceUrl(sourceUrl, knownSources());
 }
 
 /** 别的设备记的源 key 换成本机的（按源地址对上；对不上就原样） */
@@ -366,7 +363,9 @@ function outgoing(): SyncOp[] {
       drop.add(op);
       continue;
     }
-    if (op.kind === 'p' && op.u && classifySource('', op.u) === 'adult') {
+    // 续播进度：在播线路是这台设备知道的普通源才发（18+ 源、认不出来的源——已经从片源文件里删掉的、只有别的设备
+    // 上才有的——说不清是不是 18+，都不发；播放页本来就把它们记在只在本机的表里，这里再拦一次）
+    if (op.kind === 'p' && !op.del && classifySource('', op.u) !== 'shared') {
       drop.add(op);
       continue;
     }
