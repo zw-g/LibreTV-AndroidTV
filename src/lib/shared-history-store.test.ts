@@ -21,6 +21,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
   delete process.env.LIBRETV_DATA_DIR;
   delete process.env.DEFAULT_SOURCES;
@@ -156,5 +157,90 @@ describe('shared history store on disk', () => {
     expect(res.acks).toEqual({ 1: false });
     expect(res.records).toEqual([]);
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'shared-history', 'store.json'), 'utf8')).h).toEqual({});
+  });
+});
+
+describe('a store that cannot be read, or was put back from a backup (S1)', () => {
+  const storeFile = () => path.join(dir, 'shared-history', 'store.json');
+  const restart = async () => {
+    delete (globalThis as Record<string, unknown>).__libretvSharedHistory;
+    vi.resetModules();
+    return storeModule();
+  };
+
+  it('a read error that is not corruption (permission denied) fails the request and leaves the file where it is', async () => {
+    let mod = await storeModule();
+    const now = Date.now();
+    const first = mod.syncBatch({ device: 'tv-a', since: 0, now, seed: { h: [{ k: '繁花', v: hv('繁花'), ts: now - 1000 }], p: [], f: [], r: [] } });
+    const before = fs.readFileSync(storeFile(), 'utf8');
+    mod = await restart();
+    const realRead = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (String(file) === storeFile()) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return (realRead as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync);
+    expect(() => mod.syncBatch({ device: 'tv-a', epoch: first.epoch, since: first.rev, now, ops: [] })).toThrow(/EACCES/);
+    expect(() => mod.pullChanges(first.rev, first.epoch)).toThrow(/EACCES/);
+    spy.mockRestore();
+    expect(files('shared-history').filter((f) => f.includes('unreadable'))).toEqual([]);
+    expect(fs.readFileSync(storeFile(), 'utf8')).toBe(before);
+    // readable again: the same copy (same epoch), nothing to seed again
+    const res = mod.syncBatch({ device: 'tv-a', epoch: first.epoch, since: first.rev, now, ops: [] });
+    expect(res.epoch).toBe(first.epoch);
+    expect(res.reseed).toBeUndefined();
+  });
+
+  it('the route answers 500 to that request', async () => {
+    process.env.PASSWORD = '246810';
+    const mod = await storeModule();
+    mod.syncBatch({ device: 'tv-a', since: 0, now: Date.now(), seed: { h: [{ k: '繁花', v: hv('繁花'), ts: Date.now() }], p: [], f: [], r: [] } });
+    delete (globalThis as Record<string, unknown>).__libretvSharedHistory;
+    vi.resetModules();
+    const { signSession } = await import('./auth');
+    const route = await import('@/app/api/sync/route');
+    const realRead = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (String(file) === storeFile()) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      return (realRead as (...a: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync);
+    const headers = { cookie: `ltv_session=${signSession().token}` };
+    const get = await route.GET(new Request('http://127.0.0.1/api/sync?since=1&epoch=x', { headers }));
+    const post = await route.POST(new Request('http://127.0.0.1/api/sync', { method: 'POST', headers, body: JSON.stringify({ device: 'tv-a-0001', since: 1, now: Date.now(), ops: [] }) }));
+    spy.mockRestore();
+    delete process.env.PASSWORD;
+    expect([get.status, post.status]).toEqual([500, 500]);
+  });
+
+  it('a copy put back from a backup (same epoch, lower revision): a device that saw more is asked to seed again, not given a full list', async () => {
+    let mod = await storeModule();
+    const now = Date.now();
+    const a0 = mod.syncBatch({ device: 'tv-a', since: 0, now, seed: { h: [{ k: '繁花', v: hv('繁花'), ts: now - 5000 }], p: [], f: [], r: [] } });
+    const backup = fs.readFileSync(storeFile(), 'utf8');
+    const a1 = mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: a0.rev, now, ops: [{ kind: 'h', k: '狂飙', v: hv('狂飙'), ts: now, base: a0.rev, seq: 1 }] });
+    expect(a1.rev).toBeGreaterThan(a0.rev);
+    // the owner stops the server, puts the backup folder back, starts it again
+    fs.writeFileSync(storeFile(), backup);
+    mod = await restart();
+    const pulled = mod.pullChanges(a1.rev, a0.epoch);
+    expect(pulled).toMatchObject({ reseed: true, full: false, records: [] });
+    const pushed = mod.syncBatch({ device: 'tv-a', epoch: a0.epoch, since: a1.rev, now, ops: [] });
+    expect(pushed.reseed).toBe(true);
+    // a device that had seen no more than the backup carries on as before
+    expect(mod.pullChanges(a0.rev, a0.epoch).reseed).toBeUndefined();
+  });
+
+  it('flushes the store file to disk before renaming it into place', async () => {
+    const { syncBatch } = await storeModule();
+    const calls: string[] = [];
+    const fsync = vi.spyOn(fs, 'fsyncSync').mockImplementation(() => void calls.push('fsync'));
+    const realRename = fs.renameSync;
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+      calls.push(`rename ${path.basename(String(b))}`);
+      realRename(a, b);
+    });
+    syncBatch({ device: 'tv-a', since: 0, now: Date.now(), seed: { h: [{ k: '繁花', v: hv('繁花'), ts: Date.now() }], p: [], f: [], r: [] } });
+    fsync.mockRestore();
+    rename.mockRestore();
+    expect(calls.slice(-2)).toEqual(['fsync', 'rename store.json']);
   });
 });

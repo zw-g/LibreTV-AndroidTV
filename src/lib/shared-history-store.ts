@@ -57,22 +57,30 @@ function isStore(v: unknown): v is Store {
 
 function load(): Store {
   if (R.store) return R.store;
+  let text: string | null = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')) as unknown;
-    if (isStore(raw)) {
-      R.store = raw;
-      return raw;
-    }
-    throw new Error('格式不对');
+    text = fs.readFileSync(STORE_FILE, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      // 读不了：原文件留着备查，从空的开始（各设备会用本机数据重新做一次首次同步，记录不丢）
+    // 读不了、但不是没有这个文件（没权限、句柄用完、磁盘出错）：这次请求失败，下次再读。
+    // 不能另起一份：那样每台设备都会把本机数据重新导入一遍，在别处删掉的又回来了
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  if (text !== null) {
+    try {
+      const raw = JSON.parse(text) as unknown;
+      if (isStore(raw)) {
+        R.store = raw;
+        return raw;
+      }
+      throw new Error('格式不对');
+    } catch (err) {
+      // 文件坏了（不是 JSON、形状不对）：原文件留着备查，从空的开始（各设备会用本机数据重新做一次首次同步，记录不丢）
       try {
         fs.renameSync(STORE_FILE, `${STORE_FILE}.unreadable-${Date.now()}`);
       } catch {
         /* 没有文件可挪 */
       }
-      console.warn('[LibreTV] 共享观看历史读取失败，已另存原文件并重新开始：', err instanceof Error ? err.message : err);
+      console.warn('[LibreTV] 共享观看历史文件损坏，已另存原文件并重新开始：', err instanceof Error ? err.message : err);
     }
   }
   R.store = emptyStore(crypto.randomUUID());
@@ -82,9 +90,22 @@ function load(): Store {
 function save(store: Store): void {
   fs.mkdirSync(DIR, { recursive: true });
   const tmp = `${STORE_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(store));
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeSync(fd, JSON.stringify(store));
+    // 先落盘再改名：断电后要么是旧的一份，要么是新的一份
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, STORE_FILE);
 }
+
+/**
+ * 设备看到的修订号比服务端现在的还大：服务端的数据是从备份放回来的（同一份数据、旧一些）。
+ * 不给完整列表（设备会删掉备份之后才有的记录），让它像数据重置一样用本机数据重新做一次首次同步。
+ */
+const restoredUnder = (store: Store, since: number, epoch?: string) => (epoch === undefined || epoch === store.epoch) && since > store.rev;
 
 /** 预置源里的 18+ 源地址：随环境变量变化重算 */
 function adultSources(): { urls: Set<string> } {
@@ -166,8 +187,10 @@ export interface SyncRequest {
 export type SyncResponse = Pull & Partial<Pick<BatchResult, 'acks' | 'truth'>> & { snapshot?: string; reseed?: boolean };
 
 /** 拉取：since 之后的改动 */
-export function pullChanges(since: number, epoch?: string): Pull {
-  return pull(load(), since, epoch);
+export function pullChanges(since: number, epoch?: string): Pull & { reseed?: boolean } {
+  const store = load();
+  if (restoredUnder(store, since, epoch)) return { epoch: store.epoch, rev: store.rev, full: false, records: [], reseed: true };
+  return pull(store, since, epoch);
 }
 
 /**
@@ -176,8 +199,8 @@ export function pullChanges(since: number, epoch?: string): Pull {
  */
 export function syncBatch(req: SyncRequest): SyncResponse {
   const store = load();
-  if (!req.seed && req.epoch !== store.epoch) {
-    // 设备记的是另一份数据（服务端数据删了重来）：让它用本机数据重新做首次同步
+  if (!req.seed && (req.epoch !== store.epoch || restoredUnder(store, req.since, req.epoch))) {
+    // 设备记的是另一份数据（服务端数据删了重来），或者服务端数据是从备份放回来的：让它用本机数据重新做首次同步
     return { ...pull(store, 0), reseed: true };
   }
   let snapshot: string | undefined;

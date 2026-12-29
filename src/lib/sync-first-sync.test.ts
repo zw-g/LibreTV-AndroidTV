@@ -459,3 +459,34 @@ describe('a row written while the first sync reads the device (N3)', () => {
     expect(Object.keys(srv.store().h).sort()).toEqual(['漫长的季节', '狂飙', '繁花'].sort());
   });
 });
+
+describe('the server data put back from an older backup (S1)', () => {
+  it('the device keeps what it watched since the backup, seeds again and uploads it; nothing is deleted', async () => {
+    const g = browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES);
+    const db = fakeDb();
+    fake.db = db;
+    db.history.m.set('env_0_1', row('env_0_1', '繁花', URL_N1, 2, now - HOUR));
+    const engine = await startEngine(srv);
+    const backup = fs.readFileSync(srv.storeFile, 'utf8');
+    // after the backup was taken, the device watches 狂飙 and it reaches the server
+    const q = await import('./sync-queue');
+    const later = row('env_1_9', '狂飙', URL_N2, 4, Date.now());
+    db.history.m.set(later.id, { ...later });
+    q.noteHistory(later as unknown as HistoryLike, true);
+    await settle();
+    expect(Object.keys(srv.store().h).sort()).toEqual(['狂飙', '繁花'].sort());
+    // the owner stops the server, puts the backup back and starts it again
+    fs.writeFileSync(srv.storeFile, backup);
+    (globalThis as unknown as { __libretvSharedHistory: { store: unknown } }).__libretvSharedHistory.store = null;
+    g.setHidden(true);
+    g.setHidden(false);
+    await vi.advanceTimersByTimeAsync(32_000);
+    await settle();
+    engine.stopSync();
+    expect([...db.history.m.keys()].sort()).toEqual(['env_0_1', 'env_1_9']);
+    expect(Object.keys(srv.store().h).sort()).toEqual(['狂飙', '繁花'].sort());
+    expect(srv.snapshots()).toHaveLength(2);
+  });
+});

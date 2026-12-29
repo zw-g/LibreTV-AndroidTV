@@ -374,8 +374,9 @@ async function push(keepalive = false): Promise<void> {
 
 async function pullOnly(): Promise<void> {
   const s = syncState();
-  const res = await call<Pull>('GET', undefined, `?since=${s.rev}&epoch=${encodeURIComponent(s.epoch ?? '')}`);
-  if (s.epoch && res.epoch !== s.epoch) {
+  const res = await call<Pull & { reseed?: boolean }>('GET', undefined, `?since=${s.rev}&epoch=${encodeURIComponent(s.epoch ?? '')}`);
+  // 服务端数据换了一份，或者是从备份放回来的（比本机看到的还旧）：用本机数据重新做首次同步
+  if ((s.epoch && res.epoch !== s.epoch) || res.reseed) {
     reseed();
     return;
   }

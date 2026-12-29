@@ -30,7 +30,12 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const since = Math.max(0, Math.floor(Number(sp.get('since')) || 0));
   const epoch = sp.get('epoch') || undefined;
-  return NextResponse.json(pullChanges(since, epoch), { headers: { 'Cache-Control': 'no-store' } });
+  try {
+    return NextResponse.json(pullChanges(since, epoch), { headers: { 'Cache-Control': 'no-store' } });
+  } catch (err) {
+    console.warn('[LibreTV] 共享观看历史读取失败：', err instanceof Error ? err.message : err);
+    return jsonError('读取失败，稍后重试', 500);
+  }
 }
 
 export async function POST(req: Request) {
