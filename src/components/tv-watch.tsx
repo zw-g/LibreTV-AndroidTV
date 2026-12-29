@@ -27,6 +27,7 @@ import { requestSyncFlush, syncEnabled } from '@/lib/sync-queue';
 import { clearTitleProgress, progressStaysLocal, readTitleProgress, resumePosition, writeTitleProgress } from '@/lib/title-progress';
 import type { QualityEntry, RaceResult, SearchResponse, SearchResultItem, SourceConfig } from '@/lib/types';
 import { cn, formatTime, validateSourceUrl } from '@/lib/utils';
+import { adultUrlsOf, splitAdultSources } from '@/lib/search-guard';
 
 // 播放器（artplayer + hls.js）按需加载，与桌面播放页共用同一个 chunk
 const PlayerShell = dynamic(() => import('./player-shell').then((m) => m.PlayerShell), { ssr: false });
@@ -140,7 +141,7 @@ export function TvWatch(props: TvWatchProps) {
     const keys = adultMode
       ? [...customAPIs, ...envSources].filter((s) => s.isAdult).map((s) => s.key)
       : selectedKeys;
-    return keys
+    const list = keys
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is SourceConfig => {
         if (!s || !validateSourceUrl(s.url) || seen.has(s.key)) return false;
@@ -149,7 +150,9 @@ export function TvWatch(props: TvWatchProps) {
       })
       .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, adultMode]);
+    // 不在 18+ 专区、成人内容过滤开着：18+ 的源不参与抢线，不管勾没勾（和首页搜索同一口径）；专区照旧
+    return splitAdultSources(list, !adultMode && yellowFilter, adultUrlsOf(envSources)).keep;
+  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, adultMode, yellowFilter]);
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
   const yellowRef = useRef(yellowFilter);

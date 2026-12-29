@@ -15,6 +15,7 @@ import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { buildWatchUrl, cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { adultUrlsOf, splitAdultSources } from '@/lib/search-guard';
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -108,7 +109,7 @@ function HomeContent() {
   const selectedSources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索
     const seen = new Set<string>();
-    return selectedKeys
+    const list = selectedKeys
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is NonNullable<typeof s> => {
         if (!s || !validateSourceUrl(s.url) || seen.has(s.key)) return false;
@@ -119,10 +120,13 @@ function HomeContent() {
       .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
+    // 成人内容过滤开着：18+ 的源不问，不管勾没勾（「已就绪 x/y」的 y 也不算它们）
+    return splitAdultSources(list, yellowFilter, adultUrlsOf(envSources)).keep;
+  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, yellowFilter]);
   const disabledSources = useMemo(
-    () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
-    [selectedKeys, sourceHealth]
+    // 只数现在还有的源：片源文件里删掉的站（key 还在勾选里）停用着也不提
+    () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key) && !!resolveSource({ customAPIs, envSources }, key)),
+    [selectedKeys, sourceHealth, customAPIs, envSources]
   );
   // 来自已关闭订阅的源：勾选状态还在，但本次搜索用不到，必须明确告知
   const offSubscriptionSources = useMemo(

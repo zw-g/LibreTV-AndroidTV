@@ -372,7 +372,9 @@ export const useAppStore = create<AppState>()(
       setSelectedKeys: (keys) => set({ selectedKeys: keys }),
 
       setEnvSources: (list) => {
-        // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回
+        // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回。
+        // 预置源的 key 跟着源地址走（服务端编号，见 lib/source-keys.ts）：片源文件删掉的站，key 留在
+        // selectedKeys / envKeysSeen 里不碍事（数勾了几个都按现有的站数），这个站回来时还是原来的 key、原来的勾选
         const seen = new Set(get().envKeysSeen);
         const freshKeys = list.map((s) => s.key).filter((k) => !seen.has(k));
         // 成人内容过滤开启时，成人预置源不自动勾选
@@ -380,10 +382,13 @@ export const useAppStore = create<AppState>()(
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
+        // 成人内容过滤开启时，勾着的预置站变成了 18+（片源文件里给它加了 [18+]）：取消勾选
+        const adultNow = get().yellowFilter ? new Set(list.filter((s) => s.isAdult).map((s) => s.key)) : null;
+        const kept = adultNow ? get().selectedKeys.filter((k) => !adultNow.has(k)) : get().selectedKeys;
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          selectedKeys: [...kept, ...toSelect],
         });
       },
 
@@ -665,6 +670,8 @@ export const useAppStore = create<AppState>()(
         }
         const events: SourceDisableEvent[] = [];
         for (const o of outcomes) {
+          // 服务端没问的源（成人内容过滤挡掉的 18+ 源）：不记成功也不记失败
+          if (o.skipped) continue;
           const prev = health[o.sourceKey];
           // 停用期已过 → 上一次的连续失败已被「停用 + 恢复」打断，重新从 1 开始累计
           const interrupted = !!prev?.disabledUntil && prev.disabledUntil <= now;

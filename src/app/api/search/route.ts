@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
+import { presetAdultUrls } from '@/lib/env-sources';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
+import { splitAdultSources } from '@/lib/search-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
@@ -206,8 +208,12 @@ export async function POST(req: Request) {
   if (!Array.isArray(body.sources) || body.sources.length === 0) {
     return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
   }
-  const sources = body.sources.slice(0, 50);
   const filterAdult = body.filterAdult !== false;
+  // 「成人内容过滤」开着（普通搜索）：标了 18+ 的源不问——设备标的，或者地址是预置的 18+ 站——不管设备勾没勾
+  // （设备按 key 记勾选，key 指错站时也一样挡住）。18+ 专区里抢线时 filterAdult 是 false，这里不动它。
+  // 没问的照样各回一条空结果（skipped），设备上「已就绪 x/y 个源」能走到头，也不算这个源失败
+  const { keep: sources, skipped } = splitAdultSources(body.sources.slice(0, 50), filterAdult, presetAdultUrls());
+  const skippedOutcomes: SourceSearchOutcome[] = skipped.map((s) => ({ sourceKey: s.key, ok: true, list: [], skipped: true }));
 
   const cacheKey = searchCacheKey(wd, sources, filterAdult);
   const cached = getCache<SearchResponse>(cacheKey);
@@ -243,6 +249,7 @@ export async function POST(req: Request) {
         }
       };
 
+      for (const o of skippedOutcomes) send({ type: 'source', ...o });
       // 逐源结算即推送；outcomes 按下标回填保证聚合顺序稳定
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(

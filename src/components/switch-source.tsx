@@ -6,6 +6,7 @@ import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { useAppStore, resolveSource } from '@/lib/store';
+import { adultUrlsOf, splitAdultSources } from '@/lib/search-guard';
 import { qualityKey, qualityLabel } from '@/lib/quality';
 import { useToast } from './toast';
 import { Icon } from './icon';
@@ -73,13 +74,15 @@ export function SwitchSourceModal({
   const sources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索/测速与 React key 撞车
     const seen = new Set<string>();
-    return store.selectedKeys
+    const list = store.selectedKeys
       .map((key) => resolveSource(store, key))
       .filter((s): s is SourceConfig => {
         if (!s || seen.has(s.key)) return false;
         seen.add(s.key);
         return true;
       });
+    // 成人内容过滤开着：18+ 的源不问，不管勾没勾（和首页搜索同一口径）
+    return splitAdultSources(list, store.yellowFilter, adultUrlsOf(store.envSources)).keep;
   }, [store]);
 
   useEffect(() => {

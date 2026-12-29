@@ -66,6 +66,8 @@ export interface SourceSearchOutcome {
   timedOut?: boolean;
   /** 该源搜索总耗时（ms），用于健康徽章 */
   ms?: number;
+  /** 服务端没问这个源（「成人内容过滤」开着、它是 18+ 源）：空结果，不算成功也不算失败 */
+  skipped?: boolean;
 }
 
 // —— 画质（按「源 + 影片」记录） ——
