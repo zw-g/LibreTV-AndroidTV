@@ -642,22 +642,30 @@ function validEntry(e: unknown): e is TitleProgressEntry {
 
 /**
  * 首次同步要上传的数据（在应用服务端的任何东西之前算）。
- * - 观看记录：只要普通源上的；同名多条取本机最新的一条；18+ 源、本机认不出的源不上传；
+ * - 观看记录：普通源上的，加上内容上过服务端的（synced，比如别的设备在这台不认得的源上看的——重新做首次同步时
+ *   不带上，完整列表回来就会把它删掉）；同名多条取本机最新的一条；18+ 源上的从不上传，本机认不出的源上、
+ *   又从没上过服务端的（本机留着的）也不上传；
  * - 进度表（只按片名记）：有同名普通观看记录作证、且不比那条记录新太多的才共享，其余留在本机；
- *   进度表里没有、观看记录里有位置的（当前这集），用记录里的位置补上；
+ *   这部片有一条不在普通源上的记录（18+、认不出来的，上没上过服务端都一样）就整部只留在本机；
+ *   进度表里没有、普通源上的观看记录里有位置的（当前这集），用记录里的位置补上；
  * - 收藏、最近看原样。
  */
 export function buildSeed(local: LocalData, classify: (sourceKey: string, sourceUrl?: string) => SourceClass): SeedResult {
   const sharedRows: HistoryRow[] = [];
+  /** 普通源上的记录（只有它们的位置能补进进度表） */
+  const normal = new Set<string>();
+  /** 进度只留本机的片名：有记录不在这台知道的普通源上 */
   const blocked = new Set<string>();
   let leftOut = 0;
   for (const r of local.rows) {
-    if (classify(r.sourceKey, r.sourceUrl) === 'shared') {
+    const c = classify(r.sourceKey, r.sourceUrl);
+    if (c !== 'shared') blocked.add(historyKey(r.title));
+    if (c === 'shared' || (c === 'unknown' && r.synced === true)) {
       sharedRows.push(r);
+      if (c === 'shared') normal.add(r.id);
       continue;
     }
     leftOut += 1;
-    blocked.add(historyKey(r.title));
   }
   const best = new Map<string, HistoryRow>();
   for (const r of sharedRows) {
@@ -680,7 +688,7 @@ export function buildSeed(local: LocalData, classify: (sourceKey: string, source
   const p: SeedItem[] = Object.entries(shared).map(([k, e]) => ({ k, v: [e[0], e[1]] as ProgressValue, ts: e[2] }));
   for (const [k, r] of best) {
     const pk = `${k}#${Math.max(0, Math.floor(r.episodeIndex || 0))}`;
-    if (shared[pk] || keepLocal[pk]) continue;
+    if (!normal.has(r.id) || shared[pk] || keepLocal[pk]) continue;
     if (r.playbackPosition > 5 && r.duration > 0 && r.playbackPosition < r.duration - FINISHED_TAIL_S) {
       p.push({ k: pk, v: [r.playbackPosition, r.duration], ts: r.timestamp });
     }
