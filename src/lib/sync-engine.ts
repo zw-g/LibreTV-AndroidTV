@@ -117,6 +117,12 @@ export function classifySource(_sourceKey: string, sourceUrl?: string): SourceCl
   return classifySourceUrl(sourceUrl, knownSources());
 }
 
+/** 这台设备知道是普通源的那些源：按线路记的进度键的开头（`${源 key}_`） */
+function normalLinePrefixes(): string[] {
+  const all = knownSources();
+  return [...new Set(all.filter((s) => classifySourceUrl(s.url, all) === 'shared').map((s) => `${s.key}_`))];
+}
+
 /** 别的设备记的源 key 换成本机的（按源地址对上；对不上就原样） */
 function remapKey(sourceKey: string, sourceUrl?: string): string {
   const url = normalizeSourceUrl(sourceUrl);
@@ -190,9 +196,11 @@ async function applyRemote(remote: Pull, truth?: PullRecord[]): Promise<void> {
     const p = planApply(local, remote, opts());
     if (p.rowsDelete.length > 0) await db.history.bulkDelete(p.rowsDelete);
     if (p.rowsPut.length > 0) await db.history.bulkPut(p.rowsPut);
-    if (p.progressOf.length > 0) {
-      // 别的设备清空了：被清掉的那些记录按线路记的进度也删（键 `${记录 id}_${集}`）；别的（18+ 专区的、认不出来源的）不动
-      const prefixes = p.progressOf.map((id) => `${id}_`);
+    if (p.cleared || p.progressOf.length > 0) {
+      // 别的设备清空了：按线路记的进度（键 `${源 key}_${影片 id}_${集}`）在这台设备知道是普通源的每条线路上都删——
+      // 同一部片在别的线路、别的集看过的也算（不然从搜索卡片点进去会从旧位置接着播）；再加上被清掉的那些行自己线路上的
+      // （键 `${记录 id}_`，比如别的设备在这台不认得的源上看的）。18+ 源上的、这台不认得的源上的（这台留着的）不动
+      const prefixes = [...p.progressOf.map((id) => `${id}_`), ...(p.cleared ? normalLinePrefixes() : [])];
       const keys = (await db.progress.toArray()).map((e) => e.key).filter((k) => prefixes.some((px) => k.startsWith(px)));
       if (keys.length > 0) await db.progress.bulkDelete(keys);
     }

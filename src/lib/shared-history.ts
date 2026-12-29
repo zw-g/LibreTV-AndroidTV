@@ -223,6 +223,8 @@ export interface ApplyPlan {
    * 只是不碰本机留着的那些——18+ 专区的、认不出来源又没上过服务端的）
    */
   progressOf: string[];
+  /** 别的设备清空了（按线路记的进度：这台设备知道是普通源的线路上的也都删，见 sync-engine applyRemote） */
+  cleared: boolean;
   changed: { h: boolean; p: boolean; f: boolean; r: boolean };
 }
 
@@ -709,6 +711,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
   const rows = new Map(local.rows.map((r) => [r.id, r] as const));
   let titleMap: TitleProgressMap = { ...local.titleMap };
   const progressOf: string[] = [];
+  let cleared = false;
   // 同步能改、能删的：这台设备能共享的，或者内容上过服务端的（比如别的设备在这台不认得的源上看的，同步写进来的）
   const syncOwns = (r: HistoryRow) => r.synced === true || classify(r.sourceKey, r.sourceUrl) === 'shared';
 
@@ -748,6 +751,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     titleMap = next;
   } else {
     if (remote.clear && remote.clear.by !== me) {
+      cleared = true;
       for (const r of [...rows.values()]) {
         if (!syncOwns(r)) continue;
         rows.delete(r.id);
@@ -798,6 +802,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     fav,
     recent,
     progressOf,
+    cleared,
     changed: {
       h: rowsPut.length > 0 || rowsDelete.length > 0,
       p: !sameJson(local.titleMap, titleMap),
