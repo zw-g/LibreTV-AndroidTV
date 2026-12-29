@@ -236,7 +236,8 @@ that device too.
   and 撤销 brings it back everywhere; the kept row stays. Playing the title on this TV leaves one row.
 - **Rows from a site this device lacks.** A row another device shared on a site this device does not have (its own
   custom source, a newer source list) is listed, and follows the other devices' changes, deletes and clears. Opened
-  here, it plays from the row's own site address; the resume points of that play stay on this device.
+  here, it plays from the row's own site address; the resume points of that play stay on this device. When the
+  device merges its data again (after a restore or a reset), it takes such a row along.
 - **The server's snapshot of each device.** Before merging, the server saves one JSON file per device in
   `data/shared-history/snapshots/`; nothing deletes these files. A snapshot holds exactly: every history row on a
   site this device knows as a normal site (all rows of a title, not only the newest), the per-title resume points
@@ -269,14 +270,18 @@ that device too.
   `data/shared-history.rev.json`), start the server. The server sees that `store.json` is older than the revision it
   reached and starts a new epoch, so every device merges its own data into it again on its next contact (one more
   snapshot each), whatever it had seen before; what was deleted after the backup was taken can come back from a
-  device that still holds it. If the revision file was put back too, or is missing, only devices that synced after
-  the backup notice; restore with every app closed in that case.
+  device that still holds it. If the server cannot write the folder at that moment (permissions, a full disk), sync
+  requests fail and the restored files stay as they are until it can; then it notices the restore as above. If the
+  revision file was put back too, or is missing, the server cannot tell: a device notices only while its own revision
+  is ahead of the store's, and once another device has merged again and pushed the store's revision past it, it
+  takes increments from there and may miss changes. To make every device merge again in that case, switch sharing
+  off and on as under Rolling back (2) below.
 - **Reset.** 观看历史 → 清空 on any one device clears history and resume points on every device (live favourites
   stay; rows a device kept, as under First sync, stay on it). Deleting `store.json` (with the server stopped) clears nothing:
   every device merges its own data back on its next sync, so entries deleted earlier can come back from a device
   that still holds them. A `store.json` that is not valid JSON is kept as `store.json.unreadable-<time>` and the
-  server starts a new one, with the same effect; one it cannot read for another reason (permissions, disk error)
-  is left alone and sync requests fail until it can be read.
+  server starts a new one, with the same effect; one it cannot read for another reason (permissions, disk error),
+  or cannot move aside, is left alone and sync requests fail until it can be read or moved.
 - **Deletes stick.** A device that was off or offline while an entry was deleted or cleared does not bring it back
   (except after a reset or a restore, above). Delete records are kept 180 days; a device that comes back after
   longer takes the server's list as it is.
@@ -295,9 +300,10 @@ that device too.
   merges by itself. (3) After 180 days delete records are pruned; a device that merges again (after sharing was
   off, a reset or a restore) then has its rows older than the newest pruned delete refused, and they leave its
   list (they are in that merge's snapshot). These are not fixed in code: each would need the app to tell old-build
-  writes from its own (old builds keep any field they do not know, such as this build's `synced` mark, when they
-  rewrite a row) or the server to keep every title's delete time for ever. Older builds ignore the `synced` mark and
-  `data/shared-history.rev.json`.
+  writes from its own or the server to keep every title's delete time for ever. Older builds ignore the `synced`
+  mark and `data/shared-history.rev.json`. They keep the mark when they update a row, but their 撤销 writes the row
+  back without it: back on this build, such a row on a site the device lacks becomes a row the device keeps (it
+  stays on that device and no longer follows the other devices).
 
 ## Troubleshooting
 
