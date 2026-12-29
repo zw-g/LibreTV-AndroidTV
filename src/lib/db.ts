@@ -29,6 +29,11 @@ export interface HistoryEntry {
   playbackPosition: number;
   duration: number;
   timestamp: number;
+  /**
+   * 共享观看历史：这一行的内容上过服务端（同步写进来的、本机改动进了队列的）。有它的行同步可以改、可以删；
+   * 没有它、这台设备又不能共享的（共享之前本机就有的、源已经不在列表里的）同步从不动。不是索引字段：不用升级数据库版本
+   */
+  synced?: boolean;
 }
 
 export interface ProgressEntry {
@@ -116,7 +121,8 @@ export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<vo
     duration: entry.duration || existing?.duration || 0,
     timestamp: Date.now(),
   };
-  noteHistory(merged, true);
+  // 进了共享的队列：标上（之后同步可以改它、删它）；撤销恢复的记录带着原来的标记
+  if (noteHistory(merged, true)) merged.synced = true;
   await db.history.put(merged);
   // 淘汰最旧记录
   const count = await db.history.count();
@@ -138,8 +144,8 @@ export async function updateHistoryProgress(
   // 这一行还是这个播放器在播的这一集、位置真变了才写（共享观看历史：别的设备可能已经把它带到了另一集，
   // 或者暂停后离开播放页又报了一次同一个位置）
   if (!existing || !historyProgressChanged(id, existing, episodeIndex, position, duration)) return;
-  const patch = { playbackPosition: position, duration, timestamp: Date.now() };
-  noteHistory({ ...existing, ...patch });
+  const patch: Partial<HistoryEntry> = { playbackPosition: position, duration, timestamp: Date.now() };
+  if (noteHistory({ ...existing, ...patch } as HistoryEntry)) patch.synced = true;
   await db.history.update(id, patch);
 }
 

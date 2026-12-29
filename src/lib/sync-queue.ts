@@ -35,6 +35,8 @@ export interface SyncState {
 /** 观看记录的一行（db.ts 的 HistoryEntry 也是这个形状） */
 export interface HistoryLike extends HistoryValue {
   timestamp: number;
+  /** 内容上过服务端（见 shared-history.ts HistoryRow.synced） */
+  synced?: boolean;
 }
 
 /**
@@ -163,8 +165,9 @@ export function setSyncListener(fn: ((urgent: boolean) => void) | null): void {
   Q.listener = fn;
 }
 
-function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' | 'u' | 'ts'>>, urgent: boolean): void {
-  if (Q.enabled === false || !storage()) return;
+/** 记一条改动；记下了返回 true（服务端关了共享、没有 localStorage 时什么都不记） */
+function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' | 'u' | 'ts'>>, urgent: boolean): boolean {
+  if (Q.enabled === false || !storage()) return false;
   const s = syncState();
   if (op.kind === 'c') {
     // 清空盖过之前攒下的观看记录 / 进度改动
@@ -183,6 +186,7 @@ function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' 
   }
   write();
   Q.listener?.(urgent);
+  return true;
 }
 
 function toValue(row: HistoryLike): HistoryValue {
@@ -200,12 +204,16 @@ function toValue(row: HistoryLike): HistoryValue {
   return v;
 }
 
-/** 观看记录写入 / 更新（18+ 源、本机认不出的源：只留在本机） */
-export function noteHistory(row: HistoryLike, urgent = false): void {
+/**
+ * 观看记录写入 / 更新（18+ 源、本机认不出的源：只留在本机）。
+ * 返回 true：这条改动进了队列，而且这台设备认得它能共享——它的内容要上服务端了（db.ts 给这一行标上 synced）。
+ * 同步引擎还没起来（还不知道哪些源是 18+）时也先记着、发之前再判断，但不算数（返回 false）。
+ */
+export function noteHistory(row: HistoryLike, urgent = false): boolean {
   const k = historyKey(row.title);
-  if (!k) return;
-  if (Q.classify && Q.classify(row.sourceKey, row.sourceUrl) !== 'shared') return;
-  note({ kind: 'h', k, v: toValue(row), ts: row.timestamp }, urgent);
+  if (!k) return false;
+  if (Q.classify && Q.classify(row.sourceKey, row.sourceUrl) !== 'shared') return false;
+  return note({ kind: 'h', k, v: toValue(row), ts: row.timestamp }, urgent) && !!Q.classify;
 }
 
 /** 删掉一部片的观看记录 */

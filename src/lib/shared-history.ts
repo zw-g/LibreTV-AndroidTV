@@ -179,6 +179,11 @@ export interface BatchResult {
 export interface HistoryRow extends HistoryValue {
   id: string;
   timestamp: number;
+  /**
+   * 这一行的内容上过服务端：同步写进来的、本机改动被收进队列的、首次同步带上去的（服务端回给本机时也写上）。
+   * 有它的行同步可以改、可以删；没有它、这台设备又不能共享的（共享之前本机就有的、源已经不在列表里的）同步从不动
+   */
+  synced?: boolean;
 }
 
 export interface LocalData {
@@ -211,7 +216,7 @@ export interface ApplyPlan {
   recent: string[];
   /**
    * 别的设备清空了：这些（被清掉的共享记录的）id 下按线路记的进度也删掉（和本机点「清空」一样，
-   * 只是不碰本机不能共享的那些——18+ 专区的、认不出来源的）
+   * 只是不碰本机留着的那些——18+ 专区的、认不出来源又没上过服务端的）
    */
   progressOf: string[];
   changed: { h: boolean; p: boolean; f: boolean; r: boolean };
@@ -674,10 +679,11 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 /**
  * 把服务端的改动落到本机（只算要做什么，不产生任何同步改动——所以两台设备不会互相删来删去）：
  * - 观看记录：远端的一条替换本机同名的共享记录（源 key 按源地址换成本机的）；删除按片名；
- * - 本机不能共享的记录（18+ 源的、本机认不出来源的——比如已经从片源文件里删掉的源）从来没上传过，
- *   别的设备也看不到：同步从不删、从不覆盖它们（首次同步、增量、删除、清空、完整列表都一样）；
+ * - 本机不能共享、内容也从没上过服务端的记录（共享之前本机就有的 18+ 源的、本机认不出来源的——比如已经从
+ *   片源文件里删掉的源）别的设备看不到：同步从不删、从不覆盖它们（首次同步、增量、删除、清空、完整列表都一样）；
+ *   上过服务端的（带 synced：同步写进来的、本机发出去的），哪怕这台设备不认得它的源，也照样跟着服务端改、删；
  * - 本机还没发出去的改动不被远端的旧值覆盖；别的设备的删除 / 清空照样生效（那些改动发上去也不会被收）；
- * - 完整列表：以它为准，本机同步过的条目不在里面的删掉；不能共享的本机记录和未发出的改动保留。
+ * - 完整列表：以它为准，本机同步过的条目不在里面的删掉；本机留着的记录和未发出的改动保留。
  */
 export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): ApplyPlan {
   const { me, pending, remapKey, classify } = opts;
@@ -685,19 +691,20 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
   const rows = new Map(local.rows.map((r) => [r.id, r] as const));
   let titleMap: TitleProgressMap = { ...local.titleMap };
   const progressOf: string[] = [];
-  const canShare = (r: HistoryRow) => classify(r.sourceKey, r.sourceUrl) === 'shared';
+  // 同步能改、能删的：这台设备能共享的，或者内容上过服务端的（比如别的设备在这台不认得的源上看的，同步写进来的）
+  const syncOwns = (r: HistoryRow) => r.synced === true || classify(r.sourceKey, r.sourceUrl) === 'shared';
 
   const deleteTitle = (k: string) => {
-    for (const r of [...rows.values()]) if (historyKey(r.title) === k && canShare(r)) rows.delete(r.id);
+    for (const r of [...rows.values()]) if (historyKey(r.title) === k && syncOwns(r)) rows.delete(r.id);
   };
   const putRecord = (k: string, v: HistoryValue, ts: number) => {
     const sourceKey = remapKey(v.sourceKey, v.sourceUrl);
     const id = `${sourceKey}_${v.vodId}`;
     deleteTitle(k);
     const mine = rows.get(id);
-    // 正好和本机一条不能共享的记录同一个 id：留本机的
-    if (mine && !canShare(mine)) return;
-    rows.set(id, { ...v, sourceKey, id, timestamp: ts });
+    // 正好和本机一条留着的记录（不能共享、没上过服务端）同一个 id：留本机的
+    if (mine && !syncOwns(mine)) return;
+    rows.set(id, { ...v, sourceKey, id, timestamp: ts, synced: true });
   };
 
   if (remote.full) {
@@ -711,7 +718,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     for (const r of [...rows.values()]) {
       const k = historyKey(r.title);
       if (isPending('h', k) || serverH.has(k)) continue;
-      if (classify(r.sourceKey, r.sourceUrl) === 'shared') rows.delete(r.id);
+      if (syncOwns(r)) rows.delete(r.id);
     }
     for (const [k, rec] of serverH) if (!isPending('h', k) && rec.v && !Array.isArray(rec.v)) putRecord(k, rec.v, rec.ts);
     const next: TitleProgressMap = {};
@@ -724,7 +731,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
   } else {
     if (remote.clear && remote.clear.by !== me) {
       for (const r of [...rows.values()]) {
-        if (!canShare(r)) continue;
+        if (!syncOwns(r)) continue;
         rows.delete(r.id);
         progressOf.push(r.id);
       }

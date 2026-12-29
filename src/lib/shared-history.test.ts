@@ -77,7 +77,7 @@ function send(store: Store, device: string, ops: SyncOp[], opts: { now?: number;
 const emptySeed = (): Seed => ({ h: [], p: [], f: [], r: [] });
 const alive = (s: Store, kind: 'h' | 'p' | 'f' | 'r') => Object.keys(s[kind]).filter((k) => !s[kind][k].del);
 
-function row(title: string, sourceKey: string, vodId: string, timestamp: number, over: Partial<HistoryValue> = {}): HistoryRow {
+function row(title: string, sourceKey: string, vodId: string, timestamp: number, over: Partial<HistoryValue> & { synced?: boolean } = {}): HistoryRow {
   return { ...hv(title, { sourceKey, vodId, ...over }), id: `${sourceKey}_${vodId}`, timestamp };
 }
 
@@ -450,6 +450,25 @@ describe('applying the server on a device', () => {
     const clash = planApply(local({ rows: [row('狂飙', 'env_7', '303', T0)] }), { epoch: 'e1', rev: 10, full: false, records: [{ kind: 'h', k: '狂飙', rev: 10, ts: T0 + 3 * MIN, by: 'A', v: { title: '狂飙', sourceKey: 'env_7', vodId: '303', episodeIndex: 1, totalEpisodes: 39, playbackPosition: 5, duration: 2400 } }] }, opts({ classify: unknownOr18 }));
     expect(clash.rowsDelete).toEqual([]);
     expect(clash.rowsPut).toEqual([]);
+  });
+
+  it('a row on a site this device does not know follows the server once its content has been there (synced): update, delete, clear, full list; without the mark it never moves (SF2, F1)', () => {
+    const unknown = (): SourceClass => 'unknown';
+    const s = emptyStore('e1');
+    send(s, 'D', [hOp('繁花', 0, T0, { sourceKey: 'custom_1', vodId: '77', episodeIndex: 4 })]);
+    const marked = row('繁花', 'custom_1', '77', T0 - DAY, { episodeIndex: 1, synced: true });
+    const kept = row('狂飙', 'env_7', '303', T0 - DAY, { episodeIndex: 12 });
+    const keptSameTitle = row('繁花', 'env_8', '9', T0 - DAY, { episodeIndex: 20 });
+    const update = planApply(local({ rows: [marked, kept, keptSameTitle] }), pull(s, 0, 'e1'), opts({ classify: unknown, remapKey: (k: string) => k }));
+    expect(update.rowsPut.map((r) => `${r.id} ${r.episodeIndex} ${r.synced}`)).toEqual(['custom_1_77 4 true']);
+    expect(update.rowsDelete).toEqual([]);
+    const del = planApply(local({ rows: [marked, kept, keptSameTitle] }), { epoch: 'e1', rev: 9, full: false, records: [{ kind: 'h', k: historyKey('繁花'), rev: 9, ts: T0 + MIN, by: 'D', del: true }] }, opts({ classify: unknown, remapKey: (k: string) => k }));
+    expect(del.rowsDelete).toEqual(['custom_1_77']);
+    const clear = planApply(local({ rows: [marked, kept, keptSameTitle] }), { epoch: 'e1', rev: 9, full: false, records: [], clear: { rev: 9, by: 'D' } }, opts({ classify: unknown, remapKey: (k: string) => k }));
+    expect(clear.rowsDelete).toEqual(['custom_1_77']);
+    expect(clear.progressOf).toEqual(['custom_1_77']);
+    const full = planApply(local({ rows: [marked, kept, keptSameTitle] }), { epoch: 'e1', rev: 9, full: true, records: [] }, opts({ classify: unknown, remapKey: (k: string) => k }));
+    expect(full.rowsDelete).toEqual(['custom_1_77']);
   });
 
   it('removes a title deleted elsewhere even with a local change pending, but not for a cap eviction, and skips its own deletes', () => {

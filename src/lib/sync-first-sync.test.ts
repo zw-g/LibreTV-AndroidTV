@@ -153,7 +153,8 @@ function violations(before: Before, db: FakeDb, snapshot: Record<string, unknown
   const snapRows = (snapshot?.history as Row[] | undefined) ?? [];
   const snapTitle = (snapshot?.titleProgress as Record<string, number[]> | undefined) ?? {};
   for (const r of before.rows) {
-    if (JSON.stringify(sortKeys(db.history.m.get(r.id))) === JSON.stringify(sortKeys(r))) continue;
+    // 同步给行标上的 synced（内容上过服务端）不算改了它
+    if (JSON.stringify(sortKeys(withoutMark(db.history.m.get(r.id)))) === JSON.stringify(sortKeys(r))) continue;
     const inSnap = snapRows.some((s) => s.id === r.id && s.timestamp === r.timestamp);
     if (!inSnap || !newer(h[normalizeTitle(r.title)], r.timestamp)) out.push(`history ${r.title} ${r.id}: gone (in snapshot: ${inSnap})`);
   }
@@ -172,6 +173,12 @@ function violations(before: Before, db: FakeDb, snapshot: Record<string, unknown
 }
 function sortKeys(o: Record<string, unknown> | undefined): Array<[string, unknown]> | undefined {
   return o && Object.entries(o).sort(([a], [b]) => a.localeCompare(b));
+}
+function withoutMark(o: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!o) return o;
+  const rest = { ...o };
+  delete rest.synced;
+  return rest;
 }
 
 describe('first sync: everything the device held is still on it, or in its snapshot and superseded (invariant)', () => {
