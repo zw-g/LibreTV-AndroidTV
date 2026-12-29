@@ -14,8 +14,6 @@ export const SYNC_STATE_KEY = 'libretv-sync';
 /** 同步引擎把服务端的改动写进本机后发出的事件（detail：哪几类变了），页面据此刷新 */
 export const SYNC_EVENT = 'libretv:shared-history';
 
-/** 队列写盘最多这么久一次（播放中每秒几次进度，不用每次都写） */
-const SAVE_THROTTLE_MS = 2000;
 const DEVICE_RE = /^[A-Za-z0-9_-]{6,64}$/;
 
 export interface SyncState {
@@ -37,16 +35,21 @@ export interface HistoryLike extends HistoryValue {
   timestamp: number;
 }
 
+/**
+ * 本页面手里的同步状态。localStorage 里那份才算数：同一台设备可能同时有几个页面（两个标签页、从往返缓存
+ * 里恢复的旧页面），各自一份内存副本。所以每次用之前看一眼存着的原文，变了就重新读；每次改动都马上写回。
+ * 不这样的话，旧副本会把用过的改动序号再发一次（服务端当成重发的、不执行），还会把别的页面新记的改动盖掉。
+ */
 const Q: {
   state: SyncState | null;
   ops: Map<string, SyncOp>;
+  /** 这个页面上次从 localStorage 读到 / 写进去的原文 */
+  raw: string | null;
   /** null：还不知道服务端开没开（照样先记着） */
   enabled: boolean | null;
   classify: ((sourceKey: string, sourceUrl?: string) => SourceClass) | null;
   listener: ((urgent: boolean) => void) | null;
-  savedAt: number;
-  saveTimer: ReturnType<typeof setTimeout> | null;
-} = { state: null, ops: new Map(), enabled: null, classify: null, listener: null, savedAt: 0, saveTimer: null };
+} = { state: null, ops: new Map(), raw: null, enabled: null, classify: null, listener: null };
 
 function storage(): Storage | null {
   try {
@@ -69,16 +72,26 @@ function validOp(o: unknown): o is SyncOp {
   return typeof op.kind === 'string' && typeof op.k === 'string' && typeof op.seq === 'number' && typeof op.base === 'number';
 }
 
+function readRaw(): string | null {
+  try {
+    return storage()?.getItem(SYNC_STATE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function syncState(): SyncState {
-  if (Q.state) return Q.state;
+  const raw = readRaw();
+  // 存着的和本页面上次读写的一样：手里的就是最新的（新设备还没写过时两边都是 null，用内存里的标识）
+  if (Q.state && raw === Q.raw) return Q.state;
   let s: Partial<SyncState> = {};
   try {
-    s = JSON.parse(storage()?.getItem(SYNC_STATE_KEY) || '{}') as Partial<SyncState>;
+    s = JSON.parse(raw || '{}') as Partial<SyncState>;
   } catch {
     s = {};
   }
   const state: SyncState = {
-    device: typeof s.device === 'string' && DEVICE_RE.test(s.device) ? s.device : newDeviceId(),
+    device: typeof s.device === 'string' && DEVICE_RE.test(s.device) ? s.device : Q.state?.device ?? newDeviceId(),
     epoch: typeof s.epoch === 'string' ? s.epoch : undefined,
     rev: typeof s.rev === 'number' && Number.isFinite(s.rev) ? s.rev : 0,
     seeded: s.seeded === true,
@@ -87,32 +100,28 @@ export function syncState(): SyncState {
   };
   Q.state = state;
   Q.ops = new Map((Array.isArray(s.ops) ? s.ops.filter(validOp) : []).map((o) => [pendingId(o.kind, o.k), o] as const));
+  Q.raw = raw;
   // 新设备标识先只放在内存：第一次真有东西要记（或做完首次同步）时才写进 localStorage
   return state;
 }
 
-/** 写进 localStorage；force=false 时最多 SAVE_THROTTLE_MS 一次（多出来的合并到稍后一次） */
-export function saveSyncState(force = false): void {
-  const s = syncState();
-  const now = Date.now();
-  if (!force && now - Q.savedAt < SAVE_THROTTLE_MS) {
-    Q.saveTimer ??= setTimeout(() => {
-      Q.saveTimer = null;
-      saveSyncState(true);
-    }, SAVE_THROTTLE_MS - (now - Q.savedAt));
-    return;
-  }
-  if (Q.saveTimer) {
-    clearTimeout(Q.saveTimer);
-    Q.saveTimer = null;
-  }
-  Q.savedAt = now;
+function write(): void {
+  const s = Q.state;
+  if (!s) return;
   s.ops = [...Q.ops.values()].sort((a, b) => a.seq - b.seq);
+  const raw = JSON.stringify(s);
   try {
-    storage()?.setItem(SYNC_STATE_KEY, JSON.stringify(s));
+    storage()?.setItem(SYNC_STATE_KEY, raw);
+    Q.raw = raw;
   } catch {
     /* 存不下也不影响播放 */
   }
+}
+
+/** 写进 localStorage（页面隐藏 / 离开时调；平时每次改动已经马上写了） */
+export function saveSyncState(): void {
+  syncState();
+  write();
 }
 
 /** 记住同步到哪了（修订号 / 数据身份 / 首次同步做没做） */
@@ -121,7 +130,7 @@ export function setSyncPosition(p: Partial<Pick<SyncState, 'rev' | 'epoch' | 'se
   if (p.rev !== undefined) s.rev = p.rev;
   if ('epoch' in p) s.epoch = p.epoch;
   if (p.seeded !== undefined) s.seeded = p.seeded;
-  saveSyncState(true);
+  write();
 }
 
 /**
@@ -134,10 +143,7 @@ export function setSyncEnabled(on: boolean): void {
   if (on || was === false) return;
   Q.ops.clear();
   Q.state = null;
-  if (Q.saveTimer) {
-    clearTimeout(Q.saveTimer);
-    Q.saveTimer = null;
-  }
+  Q.raw = null;
   try {
     storage()?.removeItem(SYNC_STATE_KEY);
   } catch {
@@ -168,7 +174,7 @@ function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' 
   if (op.v) full.v = op.v;
   if (op.u) full.u = op.u;
   Q.ops.set(pendingId(op.kind, op.k), full);
-  saveSyncState(urgent);
+  write();
   Q.listener?.(urgent);
 }
 
@@ -227,7 +233,7 @@ export function noteLiveRecent(id: string): void {
 
 /** 暂停、换集、离开播放页时：有攒着的改动就马上发（不等 12 秒的节流） */
 export function requestSyncFlush(): void {
-  if (Q.ops.size > 0) Q.listener?.(true);
+  if (pendingOps().size > 0) Q.listener?.(true);
 }
 
 export function pendingOps(): ReadonlyMap<string, SyncOp> {
@@ -237,19 +243,21 @@ export function pendingOps(): ReadonlyMap<string, SyncOp> {
 
 /** 收到回执：发出去的那条还是最新的才从队列里拿掉（发送途中又改了的留着下次发） */
 export function ackOps(sent: readonly SyncOp[], acks: Record<number, boolean> | undefined): void {
+  syncState();
   for (const o of sent) {
     const id = pendingId(o.kind, o.k);
     if (acks && acks[o.seq] !== undefined && Q.ops.get(id)?.seq === o.seq) Q.ops.delete(id);
   }
-  saveSyncState(true);
+  write();
 }
 
 export function dropOps(pred: (op: SyncOp) => boolean): void {
+  syncState();
   let n = 0;
   for (const [id, op] of [...Q.ops]) {
     if (!pred(op)) continue;
     Q.ops.delete(id);
     n += 1;
   }
-  if (n > 0) saveSyncState(true);
+  if (n > 0) write();
 }

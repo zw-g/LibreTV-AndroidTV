@@ -410,7 +410,7 @@ export function startSync(envSources: SourceConfig[]): void {
   E.running = true;
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') {
-      saveSyncState(true);
+      saveSyncState();
       clearTimer();
       void cycle(true, true);
     } else {
@@ -418,7 +418,7 @@ export function startSync(envSources: SourceConfig[]): void {
     }
   };
   const onPageHide = () => {
-    saveSyncState(true);
+    saveSyncState();
     void cycle(true, true);
   };
   const onWake = () => {

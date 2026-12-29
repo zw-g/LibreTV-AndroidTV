@@ -188,11 +188,56 @@ describe('change queue', () => {
     let { q } = await modules();
     q.setSyncPosition({ rev: 5, epoch: 'e1', seeded: true });
     q.noteLiveFav('zh:cctv-1', true);
-    q.saveSyncState(true);
+    q.saveSyncState();
     const device = q.syncState().device;
     vi.resetModules();
     ({ q } = await modules());
     expect(q.syncState()).toMatchObject({ device, rev: 5, epoch: 'e1', seeded: true });
     expect([...q.pendingOps().keys()]).toEqual(['f:zh:cctv-1']);
+  });
+});
+
+describe('two pages of one device share one queue (two tabs, or a page restored from the back-forward cache)', () => {
+  /** another page of the same browser: its own copy of the module, the same localStorage */
+  const anotherPage = async () => {
+    vi.resetModules();
+    return import('./sync-queue');
+  };
+  const stored = () => JSON.parse(localStorage.getItem('libretv-sync') || '{}') as { seq: number; rev: number; ops: { k: string; seq: number }[] };
+
+  it('never hands out a change number twice and keeps the other page’s queued changes', async () => {
+    const p1 = await import('./sync-queue');
+    p1.noteLiveFav('zh:cctv-1', true);
+    const p2 = await anotherPage();
+    p2.noteLiveFav('zh:cctv-2', true);
+    // page 1 again: a reused number would make the server take it for a resend and drop it
+    p1.noteLiveFav('zh:cctv-3', true);
+    p1.saveSyncState();
+    p2.saveSyncState();
+    expect(stored().ops.map((o) => [o.k, o.seq])).toEqual([
+      ['zh:cctv-1', 1],
+      ['zh:cctv-2', 2],
+      ['zh:cctv-3', 3],
+    ]);
+    expect(stored().seq).toBe(3);
+    expect([...p2.pendingOps().keys()]).toEqual(['f:zh:cctv-1', 'f:zh:cctv-2', 'f:zh:cctv-3']);
+  });
+
+  it('does not write an older page’s copy over newer progress when that page leaves', async () => {
+    const old = await import('./sync-queue');
+    old.setSyncPosition({ rev: 10, epoch: 'e1', seeded: true });
+    const cur = await anotherPage();
+    cur.setSyncPosition({ rev: 50 });
+    cur.noteHistoryDelete('繁花');
+    // the old page is hidden or leaves: it saves what it holds
+    old.saveSyncState();
+    expect(stored().rev).toBe(50);
+    expect(stored().ops.map((o) => o.k)).toEqual(['繁花']);
+    // and its next change continues after the newer page's numbers
+    old.noteHistoryDelete('狂飙');
+    expect(stored().ops.map((o) => [o.k, o.seq])).toEqual([
+      ['繁花', 1],
+      ['狂飙', 2],
+    ]);
   });
 });
