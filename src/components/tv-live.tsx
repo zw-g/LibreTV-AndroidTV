@@ -241,6 +241,11 @@ export function TvLive() {
       if (changed?.r) setRecentIds(readStrings(RECENT_KEY));
     };
     window.addEventListener(SYNC_EVENT, onSync);
+    // 页面还在加载时第一次拉取可能已经改了它们（事件在挂上之前发的就收不到）：挂上之后再读一次
+    const fav = readStrings(FAV_KEY);
+    const recent = readStrings(RECENT_KEY);
+    setFavIds((cur) => (cur.join('\n') === fav.join('\n') ? cur : fav));
+    setRecentIds((cur) => (cur.join('\n') === recent.join('\n') ? cur : recent));
     return () => window.removeEventListener(SYNC_EVENT, onSync);
   }, []);
 
