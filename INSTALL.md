@@ -244,8 +244,8 @@ that device too.
   that such a row vouches for, live ★ 收藏 and 最近看, and two counts (rows left out, resume points kept on the
   device). It leaves out everything in the list above (18+, unknown sites, rows without a site address), resume
   points no history row vouches for (they could be from the 18+ zone; they stay on the device), and all per-line
-  resume points (they are keyed by the site's position in the list, which changes when sources.txt is edited, so
-  they cannot be checked for 18+).
+  resume points (they are keyed by the site's key, not its address, and a subscription's keys still move when its
+  list changes, so they cannot be checked for 18+).
 - **The device's own copy.** Before the first sync changes anything, the device also saves everything it held to
   one key in its own storage, `libretv-sync-before`: all history rows, all per-line resume points
   (`[key, position, duration, updatedAt]`), both per-title maps (`libretv-tv-progress`, and
@@ -305,6 +305,35 @@ that device too.
   back without it: back on this build, such a row on a site the device lacks becomes a row the device keeps (it
   stays on that device and no longer follows the other devices).
 
+## Editing sources.txt
+
+Removing, commenting out, adding or reordering lines in sources.txt no longer moves anyone's ticks. A device
+remembers which video sites are ticked, and its pauses, line-quality notes and per-line resume points, by a key such
+as `env_12`. The server gives every site address a number of its own and keeps it in `data/source-keys.json`:
+
+- **First start of this version** (no file yet): the numbers are the sites' current positions in the file, which
+  are the keys every device already holds, so nothing changes on the TVs. Start once with sources.txt as it was
+  before you edit it: an edit made before that first start is numbered as it stands.
+- **After that** a known address keeps its number whatever happens to the other lines; a new address gets a number
+  never used before; a removed address keeps its number, so the site comes back with its old ticks, and a number
+  never names another site. The same address written twice counts as one site.
+- **18+**: with 成人内容过滤 on, the normal search (the search page, the TV's line race, 切换资源) never asks a site
+  marked `[18+]`, whatever is ticked, and a ticked site that gets `[18+]` in the file is unticked. The 18+ zone works
+  as before.
+- **A file the server cannot read** (damaged, no permission): it serves the sites numbered by position, logs one
+  warning and leaves the file as it is. **Cannot write**: it keeps the numbers in memory and logs one warning.
+- **Deleting `data/source-keys.json`** makes the next start number the sites by their current positions again. If
+  lines were removed or moved since the file was first written, the sites below them change keys once: ticks, pauses
+  and per-line resume points then belong to other sites (history rows still open by address, and sites marked
+  `[18+]` stay out of the normal search). Back it up with the rest of `data/`; do not delete it.
+- **Rolling back** to a version without this file: that version ignores it and numbers the sites by position. If
+  sources.txt only gained lines at the end since the update, the keys match; after any other edit they move again
+  under that version, which is the old problem (a ticked key can name a site marked `[18+]`, and that version's
+  normal search asks it). Updating again later uses the file as it was.
+- **Subscription and custom sites** keep their keys as before: a subscription's sites are numbered by their place in
+  its list (ticks follow the address when the list refreshes), and custom sites get the lowest free `custom_<n>` on
+  each device.
+
 ## Troubleshooting
 
 - **The TV says it can't connect**: is the server up (`curl http://<lan-ip>:8080/api/status`)? Did the server's
@@ -327,6 +356,9 @@ npm ci --ignore-scripts --no-audit --no-fund
 NEXT_TELEMETRY_DISABLED=1 npm run build
 ./stop.sh && ./start.sh        # or restart the service
 ```
+
+The first start of the version that adds `data/source-keys.json` must see sources.txt as the TVs last saw it (see
+Editing sources.txt); edit the file after that start.
 
 ## Notes
 

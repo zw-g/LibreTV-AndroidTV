@@ -267,7 +267,8 @@ export function normalizeSourceUrl(u: string | undefined): string {
 
 /**
  * 一个源地址在这些源里算什么：普通源 shared；18+ 源 adult；不在里面（或者没有地址）unknown——说不清是不是 18+，
- * 和 18+ 一样不共享。只按地址认：源 key（env_<i>、sub_<hash>_<i>）是源在列表里的位置，片源文件一改就对不上了
+ * 和 18+ 一样不共享。只按地址认，不按源 key：预置采集站的 key（env_<n>）跟着地址走（服务端编号，见 source-keys.ts），
+ * 可订阅里的源 key（sub_<hash>_<i>）还是它在订阅列表里的位置，订阅一更新就可能换站；自定义源的 key 各设备各挑
  */
 export function classifySourceUrl(sourceUrl: string | undefined, lists: readonly { url: string; isAdult?: boolean }[]): SourceClass {
   const url = normalizeSourceUrl(sourceUrl);
@@ -283,7 +284,7 @@ export function cleanHistoryValue(v: unknown): HistoryValue | null {
   const title = cleanStr(o.title, MAX_TITLE);
   const sourceKey = cleanStr(o.sourceKey, 120);
   const vodId = cleanStr(o.vodId, MAX_URL);
-  // 没有源地址的（很早以前的记录）只剩源在列表里的位置：认不出是不是 18+，不收
+  // 没有源地址的（很早以前的记录）只剩源 key：认不出是不是 18+，不收
   const sourceUrl = cleanStr(o.sourceUrl, MAX_URL);
   if (!title || !sourceKey || !vodId || !historyKey(title) || !sourceUrl || !/^https?:\/\//i.test(sourceUrl)) return null;
   const out: HistoryValue = {

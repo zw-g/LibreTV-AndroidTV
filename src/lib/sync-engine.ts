@@ -110,7 +110,8 @@ function knownSources(): SourceConfig[] {
 
 /**
  * 普通源 shared；18+ 源 adult；本机认不出来（比如已经从片源文件里删掉）unknown——只有 shared 的才共享。
- * 只按源地址认：源 key（env_<i>、sub_<hash>_<i>）是源在列表里的位置，片源文件一改就对不上了，
+ * 只按源地址认，不按源 key：预置采集站的 key（env_<n>）跟着地址走（服务端编号，见 source-keys.ts），可订阅里的
+ * 源 key（sub_<hash>_<i>）还是它在订阅列表里的位置，订阅一更新就可能换站，自定义源的 key 各设备各挑；
  * 没有地址的（很早以前的记录）一律算认不出来。
  */
 export function classifySource(_sourceKey: string, sourceUrl?: string): SourceClass {
@@ -335,7 +336,7 @@ async function firstSync(): Promise<void> {
     now: Date.now(),
     tv: isTv(),
     seed,
-    // 按线路记的进度不上传（键是源在列表里的位置，认不准是不是 18+；首次同步也不动它，它一直在设备上）
+    // 按线路记的进度不上传（键是源 key 不是地址，订阅里的源 key 会换站，认不准是不是 18+；首次同步也不动它，它一直在设备上）
     backup: { history: r.backupRows, titleProgress: r.shared, fav: local.fav, recent: local.recent },
     excluded: r.excluded,
   });
