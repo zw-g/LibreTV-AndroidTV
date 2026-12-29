@@ -102,7 +102,9 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
       if (hadFocus && list) {
         requestAnimationFrame(() => {
           const links = list.querySelectorAll<HTMLElement>(':scope > li > a');
-          (links[Math.min(at, links.length - 1)] ?? links[links.length - 1])?.focus();
+          const next = links[Math.min(at, links.length - 1)] ?? links[links.length - 1];
+          // 列表空了：交给抽屉里的第一个按钮（关闭），焦点不跑到抽屉外面
+          (next ?? list.closest('[role=dialog]')?.querySelector<HTMLElement>('button, input'))?.focus();
         });
       }
     }, UNDO_MS);
@@ -340,7 +342,8 @@ function HistoryItem({
       <button
         className={cn(
           'absolute right-2 top-2 p-2 rounded-full text-faint hover:text-danger',
-          'opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity'
+          // 电视上一直显示：遥控器只能走到看得见的按钮（透明的走不到，单条删除就按不到了）
+          'opacity-0 group-hover:opacity-100 focus:opacity-100 [.tv_&]:opacity-100 transition-opacity'
         )}
         aria-label="删除记录"
         title="删除记录（可在提示中撤销）"
