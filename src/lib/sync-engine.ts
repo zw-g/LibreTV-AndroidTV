@@ -217,10 +217,93 @@ function reseed(): void {
 
 // —— 首次同步 ——
 
+/**
+ * 首次同步之前本机原有数据的副本：只在本机（localStorage 这一个键），从不上传，程序从不删除，只写一次
+ * （之后服务端数据重置、再做首次同步时不覆盖）。电视上读它的办法见 INSTALL.md。
+ */
+export const BEFORE_KEY = 'libretv-sync-before';
+/** 副本整份存不下时，按线路记的进度只带最新的这么多条，再存不下就不带（同步从不动它，它一直在设备上） */
+const COPY_PROGRESS_MAX = 5000;
+
+interface ProgressRow {
+  key: string;
+  position: number;
+  duration: number;
+  updatedAt: number;
+}
+
+export interface PreSyncData {
+  rows: HistoryRow[];
+  titleMap: unknown;
+  titleMapLocal: unknown;
+  progress: ProgressRow[];
+  fav: unknown;
+  recent: unknown;
+}
+
+export function preSyncCopy(d: PreSyncData, progressLimit = Infinity) {
+  const kept = d.progress.length > progressLimit ? [...d.progress].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, progressLimit) : d.progress;
+  return {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    history: d.rows,
+    titleProgress: d.titleMap,
+    titleProgressLocal: d.titleMapLocal,
+    progress: kept.map((p) => [p.key, p.position, p.duration, p.updatedAt]),
+    progressLeftOut: d.progress.length - kept.length,
+    fav: d.fav,
+    recent: d.recent,
+  };
+}
+
+function savePreSyncCopy(d: PreSyncData): void {
+  try {
+    if (localStorage.getItem(BEFORE_KEY) !== null) return;
+  } catch {
+    return;
+  }
+  for (const limit of [Infinity, COPY_PROGRESS_MAX, 0]) {
+    try {
+      localStorage.setItem(BEFORE_KEY, JSON.stringify(preSyncCopy(d, limit)));
+      return;
+    } catch {
+      /* 存不下：少带一点再试 */
+    }
+  }
+}
+
+/** localStorage 里一个键的原样内容（副本用：不过滤、不改形状） */
+function readRaw(key: string): unknown {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return raw;
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function firstSync(): Promise<void> {
   const s = syncState();
+  // 先记下改动序号：读本机数据期间记下的改动（序号更大）留在队列里，首次同步之后照常发
+  const seqAtSeed = s.seq;
+  const rows = (await db.history.toArray()) as HistoryRow[];
+  const progress = (await db.progress.toArray()) as ProgressRow[];
+  // 动本机任何东西之前，先把原有的整份留一个副本在本机
+  savePreSyncCopy({
+    rows,
+    titleMap: readRaw(SHARED_PROGRESS_KEY),
+    titleMapLocal: readRaw(LOCAL_PROGRESS_KEY),
+    progress,
+    fav: readRaw(LIVE_FAV_KEY),
+    recent: readRaw(LIVE_RECENT_KEY),
+  });
   const local: LocalData = {
-    rows: (await db.history.toArray()) as HistoryRow[],
+    rows,
     titleMap: readProgressMap(SHARED_PROGRESS_KEY),
     fav: readStrings(LIVE_FAV_KEY),
     recent: readStrings(LIVE_RECENT_KEY),
@@ -233,7 +316,6 @@ async function firstSync(): Promise<void> {
     writeProgressMap(LOCAL_PROGRESS_KEY, capProgressMap(localMap));
     writeProgressMap(SHARED_PROGRESS_KEY, r.shared);
   }
-  const seqAtSeed = s.seq;
   const seed: Seed = r.seed;
   const res = await call<PushResponse>('POST', {
     device: s.device,
@@ -245,8 +327,10 @@ async function firstSync(): Promise<void> {
     backup: { history: r.backupRows, titleProgress: r.shared, fav: local.fav, recent: local.recent },
     excluded: r.excluded,
   });
-  // 首次同步之前攒下的改动都已经在本机数据里了，跟着这次一起上去了
-  dropOps((o) => o.seq <= seqAtSeed);
+  // 首次同步之前攒下的改动都已经在本机数据里了，跟着这次一起上去了。例外：先记了改动、记录在读完之后才写进去的
+  // （这次没带上），照常发
+  const seededTitles = new Set(seed.h.map((x) => x.k));
+  dropOps((o) => o.seq <= seqAtSeed && !(o.kind === 'h' && !o.del && !seededTitles.has(o.k)));
   setSyncPosition({ seeded: true, epoch: res.epoch, rev: 0 });
   await applyRemote(res);
 }

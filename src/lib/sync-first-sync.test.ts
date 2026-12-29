@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeTitle } from './cms-parser';
+import type { HistoryRow } from './shared-history';
+import type { HistoryLike } from './sync-queue';
 import {
   URL_ADULT,
   URL_GONE,
@@ -318,5 +321,141 @@ describe('nothing keyed by a list position is taken for non-18+ (B2), and the sn
     const engine = await startEngine(srv, SOURCES_NOW);
     engine.stopSync();
     expect(srv.snapshots()[0].excluded).toEqual({ rows: 2, titleProgress: 1 });
+  });
+});
+
+describe("the device's own copy of what it held before sharing (item 3)", () => {
+  const BEFORE_KEY = 'libretv-sync-before';
+  function seedDevice(db: FakeDb, now: number) {
+    db.history.m.set('env_0_101', row('env_0_101', '繁花', URL_N1, 1, now - HOUR));
+    db.history.m.set('env_2_31', row('env_2_31', '某成人片丙', URL_ADULT, 0, now - HOUR));
+    db.history.m.set('env_9_8', row('env_9_8', '狂飙', URL_GONE, 2, now - HOUR));
+    db.progress.m.set('env_0_101_1', { key: 'env_0_101_1', position: 60, duration: 2400, updatedAt: now - HOUR });
+    db.progress.m.set('env_2_555_0', { key: 'env_2_555_0', position: 300, duration: 1800, updatedAt: now - 2 * HOUR });
+    localStorage.setItem('libretv-tv-progress', JSON.stringify({ '繁花#1': [60, 2400, now - HOUR], '某成人片丙#0': [100, 1800, now - HOUR] }));
+    localStorage.setItem('libretv-tv-progress-local', JSON.stringify({ '别的#2': [5, 100, now - DAY] }));
+    localStorage.setItem('libretv-tv-live-fav', JSON.stringify(['zh:cctv-1']));
+    localStorage.setItem('libretv-tv-live-recent', JSON.stringify(['zh:cctv-5', 'zh:cctv-1']));
+  }
+
+  it('is written before the first sync changes anything, holds everything, is never sent, and is never replaced', async () => {
+    const g = browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES);
+    const db = fakeDb();
+    fake.db = db;
+    seedDevice(db, now);
+    const history0 = [...db.history.m.values()];
+    const progress0 = [...db.progress.m.values()];
+    const maps0 = ['libretv-tv-progress', 'libretv-tv-progress-local', 'libretv-tv-live-fav', 'libretv-tv-live-recent'].map((k) => localStorage.getItem(k));
+    // what the device holds at the moment its first-sync request goes out
+    let atRequest: { copy: string | null; maps: Array<string | null> } | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!atRequest && init?.method === 'POST') {
+          atRequest = { copy: localStorage.getItem(BEFORE_KEY), maps: ['libretv-tv-progress', 'libretv-tv-progress-local'].map((k) => localStorage.getItem(k)) };
+        }
+        return srv.fetchImpl(url, init);
+      })
+    );
+    const engine = await import('./sync-engine');
+    engine.startSync(envSourcesOf(SOURCES));
+    await settle();
+    expect(atRequest).not.toBeNull();
+    const copy = JSON.parse(atRequest!.copy ?? 'null');
+    expect(copy).toMatchObject({ version: 1 });
+    expect(copy.history).toEqual(history0);
+    expect(copy.progress).toEqual(progress0.map((p) => [p.key, p.position, p.duration, p.updatedAt]));
+    expect([JSON.stringify(copy.titleProgress), JSON.stringify(copy.titleProgressLocal), JSON.stringify(copy.fav), JSON.stringify(copy.recent)]).toEqual(maps0);
+    // never sent: no request carries the copy, its 18+ row or its per-line progress
+    for (const c of srv.calls) expect(c.body ?? '').not.toMatch(/某成人片丙|env_2_555|libretv-sync-before/);
+    // a second first sync (the server's data was reset) leaves the first copy as it was
+    const saved = localStorage.getItem(BEFORE_KEY);
+    fs.rmSync(path.join(dir, 'shared-history'), { recursive: true, force: true });
+    (globalThis as unknown as { __libretvSharedHistory: { store: unknown } }).__libretvSharedHistory.store = null;
+    db.history.m.set('env_1_5', row('env_1_5', '新看的', URL_N2, 0, Date.now()));
+    g.setHidden(true);
+    g.setHidden(false);
+    await vi.advanceTimersByTimeAsync(32_000);
+    await settle();
+    engine.stopSync();
+    expect(srv.calls.filter((c) => c.method === 'POST' && c.body?.includes('"seed"')).length).toBe(2);
+    expect(localStorage.getItem(BEFORE_KEY)).toBe(saved);
+  });
+
+  it('leaves out per-line progress when the whole copy does not fit, and the first sync still goes ahead', async () => {
+    const g = browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES);
+    const db = fakeDb();
+    fake.db = db;
+    seedDevice(db, now);
+    for (let i = 0; i < 400; i++) db.progress.m.set(`env_0_${1000 + i}_0`, { key: `env_0_${1000 + i}_0`, position: 1, duration: 2, updatedAt: now - i });
+    let used = 0;
+    for (const [k, v] of g.storage.m) used += k.length + v.length;
+    g.storage.quotaChars = used + 4000;
+    const engine = await startEngine(srv);
+    engine.stopSync();
+    const copy = JSON.parse(localStorage.getItem(BEFORE_KEY) ?? 'null');
+    expect(copy.history).toHaveLength(3);
+    expect(copy.progress).toEqual([]);
+    expect(copy.progressLeftOut).toBe(402);
+    expect(JSON.parse(localStorage.getItem('libretv-sync') || '{}').seeded).toBe(true);
+  });
+
+  it('stays well inside the browser quota for 100 rows, 300 title keys and 5000 per-line rows', async () => {
+    const { preSyncCopy } = await import('./sync-engine');
+    const now = Date.now();
+    const rows = Array.from({ length: 100 }, (_, i) =>
+      row(`env_${i % 30}_${100000 + i}`, `一部名字有十几个字的电视剧第${i}部`, `https://some-long-host-name-${i % 30}.example/api.php/provide/vod`, 37, now - i * HOUR, {
+        pic: `https://img.some-cdn.example/upload/vod/20261228-1/${'a'.repeat(32)}${i}.jpg`,
+        totalEpisodes: 40,
+        playbackPosition: 1234.567,
+        duration: 2700.123,
+      })
+    );
+    const titleMap = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`一部名字有十几个字的电视剧第${i}部#${i % 40}`, [1234, 2700, now - i * MIN]]));
+    const progress = Array.from({ length: 5000 }, (_, i) => ({ key: `env_${i % 30}_${100000 + i}_${i % 40}`, position: 1234.567, duration: 2700.123, updatedAt: now - i * MIN }));
+    const json = JSON.stringify(preSyncCopy({ rows: rows as unknown as HistoryRow[], titleMap: titleMap as Record<string, [number, number, number]>, titleMapLocal: {}, progress, fav: Array.from({ length: 50 }, (_, i) => `zh:频道${i}`), recent: [] }));
+    console.log(`pre-sync copy for 100 rows, 300 title keys, 5000 per-line rows: ${json.length} characters`);
+    // Chrome / Android WebView give each origin 10 MiB of localStorage, counted as UTF-16 (5,242,880 characters)
+    expect(json.length).toBeLessThan(5_242_880 / 8);
+  });
+});
+
+describe('a row written while the first sync reads the device (N3)', () => {
+  it('is kept on the device and uploaded afterwards, also when its change was noted just before the first sync and written during it', async () => {
+    browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES);
+    const db = fakeDb();
+    fake.db = db;
+    db.history.m.set('env_0_1', row('env_0_1', '繁花', URL_N1, 2, now - HOUR));
+    const q = await import('./sync-queue');
+    // noted before the first sync starts, written to IndexedDB only after the first sync read the table (one await later)
+    const early = row('env_1_8', '漫长的季节', URL_N2, 0, now);
+    q.noteHistory(early as unknown as HistoryLike, true);
+    // noted and written while the first sync reads the device
+    const during = row('env_1_9', '狂飙', URL_N2, 0, now);
+    const realToArray = db.history.toArray;
+    let injected = false;
+    db.history.toArray = async () => {
+      const rows = await realToArray();
+      if (!injected) {
+        injected = true;
+        db.history.m.set(early.id, { ...early });
+        q.noteHistory(during as unknown as HistoryLike, true);
+        db.history.m.set(during.id, { ...during });
+      }
+      return rows;
+    };
+    const engine = await startEngine(srv);
+    await vi.advanceTimersByTimeAsync(16_000);
+    await settle();
+    engine.stopSync();
+    expect(injected).toBe(true);
+    expect([...db.history.m.keys()].sort()).toEqual(['env_0_1', 'env_1_8', 'env_1_9']);
+    expect(Object.keys(srv.store().h).sort()).toEqual(['漫长的季节', '狂飙', '繁花'].sort());
   });
 });
