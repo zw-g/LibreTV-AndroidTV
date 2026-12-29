@@ -165,8 +165,8 @@ function WatchContent() {
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         if (!adultMode) updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
-        // 按片名记的进度（各设备共用）：电视播放页自己记（它知道在播的是哪条线路）
-        if (!isTv) {
+        // 按片名记的进度（各设备共用）：电视播放页自己记（它知道在播的是哪条线路）；服务端关了共享时电脑上不记（和以前一样）
+        if (!isTv && syncEnabled() !== false) {
           writeTitleProgress(videoTitle, currentIndex, position, duration, {
             adult: adultMode || !!source?.isAdult,
             sourceUrl: source?.url,
@@ -184,8 +184,8 @@ function WatchContent() {
     },
     [handleProgress]
   );
-  // 离开播放页：攒着的进度马上发出去
-  useEffect(() => () => requestSyncFlush(), []);
+  // 离开播放页：攒着的进度马上发出去（等播放器卸载时记下最后的进度之后）
+  useEffect(() => () => void setTimeout(requestSyncFlush, 300), []);
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);

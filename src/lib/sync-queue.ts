@@ -87,7 +87,7 @@ export function syncState(): SyncState {
   };
   Q.state = state;
   Q.ops = new Map((Array.isArray(s.ops) ? s.ops.filter(validOp) : []).map((o) => [pendingId(o.kind, o.k), o] as const));
-  if (typeof s.device !== 'string') saveSyncState(true);
+  // 新设备标识先只放在内存：第一次真有东西要记（或做完首次同步）时才写进 localStorage
   return state;
 }
 
@@ -125,19 +125,24 @@ export function setSyncPosition(p: Partial<Pick<SyncState, 'rev' | 'epoch' | 'se
 }
 
 /**
- * 服务端开没开共享。关着：清空队列、忘掉同步进度（以后再打开时重新做首次同步），之后什么都不记。
+ * 服务端开没开共享。关着：本机不留任何同步状态（队列、同步进度、设备标识都删掉），和没有这个功能时一样；
+ * 以后再打开时重新做首次同步（本机数据照常在，会再传一次备份）。
  */
 export function setSyncEnabled(on: boolean): void {
   const was = Q.enabled;
   Q.enabled = on;
   if (on || was === false) return;
-  const s = syncState();
-  const hadState = Q.ops.size > 0 || s.seeded || s.rev > 0;
   Q.ops.clear();
-  s.seeded = false;
-  s.rev = 0;
-  s.epoch = undefined;
-  if (hadState) saveSyncState(true);
+  Q.state = null;
+  if (Q.saveTimer) {
+    clearTimeout(Q.saveTimer);
+    Q.saveTimer = null;
+  }
+  try {
+    storage()?.removeItem(SYNC_STATE_KEY);
+  } catch {
+    /* 删不掉也不影响 */
+  }
 }
 
 export const syncEnabled = (): boolean | null => Q.enabled;

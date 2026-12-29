@@ -23,8 +23,8 @@ import {
   type ClassPreference,
 } from '@/lib/race';
 import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
-import { requestSyncFlush } from '@/lib/sync-queue';
-import { clearTitleProgress, readTitleProgress, writeTitleProgress } from '@/lib/title-progress';
+import { requestSyncFlush, syncEnabled } from '@/lib/sync-queue';
+import { clearTitleProgress, readTitleProgress, resumePosition, writeTitleProgress } from '@/lib/title-progress';
 import type { QualityEntry, RaceResult, SearchResponse, SearchResultItem, SourceConfig } from '@/lib/types';
 import { cn, formatTime, validateSourceUrl } from '@/lib/utils';
 
@@ -198,8 +198,8 @@ export function TvWatch(props: TvWatchProps) {
   lineRef.current = line;
   /** 18+：专区里播的，或在播线路是 18+ 源——进度只记在本机，不进共享观看历史 */
   const isAdultNow = useCallback(() => !!propsRef.current.adultMode || !!lineRef.current?.source.isAdult, []);
-  // 换集、离开播放页：攒着的进度马上发给其他设备
-  useEffect(() => () => requestSyncFlush(), [index]);
+  // 换集、离开播放页：攒着的进度马上发给其他设备（等播放器卸载时记下最后的进度之后）
+  useEffect(() => () => void setTimeout(requestSyncFlush, 300), [index]);
   const [playUrl, setPlayUrl] = useState('');
   const [phase, setPhaseState] = useState<Phase>('racing');
   const phaseRef = useRef(phase);
@@ -664,10 +664,12 @@ export function TvWatch(props: TvWatchProps) {
       return r;
     }
     const pr = propsRef.current;
-    // 按片名记的进度优先：它跟着片名走、各设备共用，最新；没有才用这条线路自己记的
+    // 开着共享观看历史：按片名记的进度为准（各设备共用、最新）；没开时和以前一样取它和这条线路自己记的较大的
+    const shared = syncEnabled() === true;
     const byTitle = readTitleProgress(pr.title, pr.index, { adult: isAdultNow() });
-    if (byTitle > 0) return byTitle;
-    return pr.getSavedPosition().catch(() => 0);
+    if (shared && byTitle > 0) return byTitle;
+    const byLine = await pr.getSavedPosition().catch(() => 0);
+    return resumePosition(byTitle, byLine, shared);
   }, [isAdultNow]);
   const onProgress = useCallback((position: number, duration: number) => {
     const pr = propsRef.current;

@@ -51,6 +51,15 @@ export function capProgressMap(map: TitleProgressMap): TitleProgressMap {
 const entryPosition = (e: TitleProgressEntry | undefined): number | undefined =>
   Array.isArray(e) && typeof e[0] === 'number' ? e[0] : undefined;
 
+/**
+ * 续播从哪开始。shared：开着共享观看历史时，按片名记的是各设备里最新的一次（哪怕比这条线路自己记的靠前，
+ * 比如别的电视从头重看了），以它为准；没开时和以前一样取两者较大的。
+ */
+export function resumePosition(byTitle: number, byLine: number, shared: boolean): number {
+  if (shared) return byTitle > 0 ? byTitle : byLine;
+  return Math.max(byTitle, byLine);
+}
+
 /** 这部片这一集上次看到哪（秒）；没有记录返回 0。18+ 只看本机表 */
 export function readTitleProgress(title: string, index: number, opts: Pick<TitleProgressOptions, 'adult'>): number {
   const id = progressKey(title, index);

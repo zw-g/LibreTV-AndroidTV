@@ -35,7 +35,7 @@ import { LOCAL_PROGRESS_KEY, SHARED_PROGRESS_KEY, capProgressMap, readProgressMa
  *
  * 什么时候同步：
  * - 推送：有改动时，播放中最多每 12 秒一次；暂停、换集、离开播放页、删记录 / 清空、收藏、页面切到后台时马上发；
- * - 拉取：App 打开、回到前台时马上拉，开着时每 20 秒拉一次增量；页面在后台不拉；每次推送也顺带拉回来。
+ * - 拉取：App 打开、回到前台时马上拉，开着时每 15 秒拉一次增量；页面在后台不拉；每次推送也顺带拉回来。
  * 服务器连不上：本机照常记（和以前一样），改动攒在队列里，连上了再发；失败按 15 秒起倍增、最长 2 分钟重试。
  * 第一次同步：先把本机原有数据整份传上去（服务端存成备份文件），再并进共享数据，然后才应用服务端的数据。
  */
@@ -43,7 +43,7 @@ import { LOCAL_PROGRESS_KEY, SHARED_PROGRESS_KEY, capProgressMap, readProgressMa
 export const LIVE_FAV_KEY = 'libretv-tv-live-fav';
 export const LIVE_RECENT_KEY = 'libretv-tv-live-recent';
 
-const PULL_MS = 20_000;
+const PULL_MS = 15_000;
 const PUSH_MIN_MS = 12_000;
 const BACKOFF_MS = [15_000, 30_000, 60_000, 120_000];
 /** 回到前台 / 窗口获得焦点时，距上次拉取不到这么久就不再拉 */
@@ -308,12 +308,23 @@ function setTimer(ms: number): void {
   }, ms);
 }
 
-/** 下一次该在多久之后：失败了按退避；有改动等节流到点；没改动 20 秒后拉一次 */
+/** 下一次该在多久之后：失败了按退避；有改动等节流到点；没改动 15 秒后拉一次 */
 function nextDelay(): number {
   const now = Date.now();
   if (E.failures > 0) return Math.max(1000, E.lastTry + BACKOFF_MS[Math.min(E.failures - 1, BACKOFF_MS.length - 1)] - now);
   if (pendingOps().size > 0) return Math.max(1000, E.lastPush + PUSH_MIN_MS - now);
   return Math.max(1000, E.lastPull + PULL_MS - now);
+}
+
+/** 排下一次；页面在后台时只为攒着的改动排（只发不拉） */
+function schedule(): void {
+  if (!E.running || E.paused) return;
+  if (hidden() && pendingOps().size === 0) {
+    clearTimer();
+    return;
+  }
+  const due = nextDelay();
+  if (!E.timer || E.timerAt > Date.now() + due) setTimer(due);
 }
 
 async function cycle(urgent: boolean, keepalive = false): Promise<void> {
@@ -322,7 +333,7 @@ async function cycle(urgent: boolean, keepalive = false): Promise<void> {
     E.again = urgent || E.again === 'urgent' ? 'urgent' : 'normal';
     return;
   }
-  // 页面在后台：只把攒着的改动发出去（keepalive），不拉取
+  // 页面在后台：只把攒着的改动发出去（keepalive，照样守 12 秒的节流），不拉取
   const background = keepalive || hidden();
   E.busy = true;
   clearTimer();
@@ -331,7 +342,7 @@ async function cycle(urgent: boolean, keepalive = false): Promise<void> {
     const s = syncState();
     if (!s.seeded || !s.epoch) {
       if (!background) await firstSync();
-    } else if (pendingOps().size > 0 && (urgent || background || Date.now() - E.lastPush >= PUSH_MIN_MS)) {
+    } else if (pendingOps().size > 0 && (urgent || Date.now() - E.lastPush >= PUSH_MIN_MS)) {
       await push(background);
     } else if (!background) {
       await pullOnly();
@@ -356,7 +367,7 @@ async function cycle(urgent: boolean, keepalive = false): Promise<void> {
       const again = E.again;
       E.again = null;
       if (again && E.failures === 0) void cycle(again === 'urgent');
-      else if (!hidden()) setTimer(nextDelay());
+      else schedule();
     }
   }
 }
@@ -368,9 +379,7 @@ function onNote(urgent: boolean): void {
     void cycle(true);
     return;
   }
-  if (hidden()) return;
-  const due = nextDelay();
-  if (!E.timer || E.timerAt > Date.now() + due) setTimer(due);
+  schedule();
 }
 
 /**

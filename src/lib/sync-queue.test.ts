@@ -55,6 +55,17 @@ describe('title progress: 18+ is kept out of the shared map at write time', () =
     expect(tp.readTitleProgress('没看过', 0, { adult: false })).toBe(0);
   });
 
+  it('resumes from the shared title position when sharing is on, and from the larger of the two as before when it is off', async () => {
+    const { tp } = await modules();
+    // 开着共享：按片名记的是各设备里最新的一次，哪怕比这条线路自己记的靠前（别的电视从头重看了）
+    expect(tp.resumePosition(180, 1200, true)).toBe(180);
+    expect(tp.resumePosition(0, 1200, true)).toBe(1200);
+    // 关着：和以前一样取较大的
+    expect(tp.resumePosition(180, 1200, false)).toBe(1200);
+    expect(tp.resumePosition(300, 0, false)).toBe(300);
+    expect(tp.resumePosition(0, 0, false)).toBe(0);
+  });
+
   it('drops an episode watched to its last 30 seconds and queues that delete once', async () => {
     const { q, tp } = await modules();
     tp.writeTitleProgress('繁花', 1, 180, 2400, { adult: false });
@@ -105,15 +116,25 @@ describe('change queue', () => {
     expect([...q.pendingOps().keys()]).toEqual(['h:普通片']);
   });
 
-  it('records nothing once the server says sharing is off, and forgets where it had synced to', async () => {
+  it('records nothing once the server says sharing is off, and keeps no sync state on the device', async () => {
     const { q } = await modules();
     q.setSyncPosition({ rev: 12, epoch: 'e1', seeded: true });
     q.noteLiveFav('zh:cctv-1', true);
     q.setSyncEnabled(false);
     q.noteLiveFav('zh:cctv-5', true);
     q.noteHistoryClear();
+    expect(localStorage.getItem(q.SYNC_STATE_KEY)).toBeNull();
     expect(q.pendingOps().size).toBe(0);
-    expect(JSON.parse(localStorage.getItem(q.SYNC_STATE_KEY) || '{}')).toMatchObject({ seeded: false, rev: 0, ops: [] });
+    expect(q.syncState()).toMatchObject({ seeded: false, rev: 0 });
+    expect(localStorage.getItem(q.SYNC_STATE_KEY)).toBeNull();
+  });
+
+  it('writes nothing for sync on a device that never synced when sharing is off (as before the feature)', async () => {
+    const { q, tp } = await modules();
+    q.setSyncEnabled(false);
+    tp.writeTitleProgress('繁花', 1, 180, 2400, { adult: false });
+    q.requestSyncFlush();
+    expect(localStorage.getItem(q.SYNC_STATE_KEY)).toBeNull();
   });
 
   it('removes an acked op only if it was not changed again while the request was in flight', async () => {
