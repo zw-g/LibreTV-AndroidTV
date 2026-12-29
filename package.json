@@ -10,7 +10,8 @@
     "start": "next start -p 8080",
     "lint": "eslint src",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "npm run -s typecheck && npm run -s lint && npm run -s test"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.59.0",
