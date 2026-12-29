@@ -18,6 +18,7 @@ import {
 } from './shared-history';
 import {
   SYNC_EVENT,
+  SYNC_OFF_EVENT,
   ackOps,
   dropOps,
   pendingOps,
@@ -449,9 +450,10 @@ async function cycle(urgent: boolean, keepalive = false): Promise<void> {
     E.failures = 0;
   } catch (err) {
     if (err instanceof SyncHttpError && err.status === 404) {
-      // 服务端关了共享：以后和以前一样各记各的
+      // 服务端关了共享：以后和以前一样各记各的（页面过一会儿再问服务端开没开，见 sync-status-watch.ts）
       stopSync();
       setSyncEnabled(false);
+      window.dispatchEvent(new CustomEvent(SYNC_OFF_EVENT));
       return;
     }
     if (err instanceof SyncHttpError && (err.status === 401 || err.status === 503)) {
@@ -526,6 +528,8 @@ export function startSync(envSources: SourceConfig[]): void {
   };
   void cycle(true);
 }
+
+export const syncRunning = (): boolean => E.running;
 
 export function stopSync(): void {
   E.running = false;

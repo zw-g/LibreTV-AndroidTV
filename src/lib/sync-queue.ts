@@ -13,6 +13,8 @@ import { RECENT_CAP, historyKey, pendingId, type HistoryValue, type SourceClass,
 export const SYNC_STATE_KEY = 'libretv-sync';
 /** 同步引擎把服务端的改动写进本机后发出的事件（detail：哪几类变了），页面据此刷新 */
 export const SYNC_EVENT = 'libretv:shared-history';
+/** 服务端关了共享（同步收到 404 停下了）：过一会儿再问它开没开 */
+export const SYNC_OFF_EVENT = 'libretv:shared-history-off';
 
 const DEVICE_RE = /^[A-Za-z0-9_-]{6,64}$/;
 
