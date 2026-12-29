@@ -46,6 +46,8 @@ export const LIVE_RECENT_KEY = 'libretv-tv-live-recent';
 const PULL_MS = 15_000;
 const PUSH_MIN_MS = 12_000;
 const BACKOFF_MS = [15_000, 30_000, 60_000, 120_000];
+/** 一个请求最多等多久（首次同步带着整台设备的备份，局域网里也远用不了这么久） */
+const REQUEST_TIMEOUT_MS = 20_000;
 /** 回到前台 / 窗口获得焦点时，距上次拉取不到这么久就不再拉 */
 const FOCUS_PULL_MIN_MS = 5_000;
 const BATCH_OPS = 200;
@@ -155,24 +157,33 @@ const isTv = () => typeof navigator !== 'undefined' && /LibreTV-TV/.test(navigat
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
 async function call<T>(method: 'GET' | 'POST', body?: unknown, query = '', keepalive = false): Promise<T> {
-  const res = await fetch(`/api/sync${query}`, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-    credentials: 'same-origin',
-    keepalive,
-  });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      msg = ((await res.json()) as { error?: string }).error || msg;
-    } catch {
-      /* 不是 JSON */
+  // 一次只发一个请求：挂住不回的（Wi-Fi 断了一半、服务器那台 Mac 睡着了）到时限就中断，按失败算——退避后重试，
+  // 重发的那批改动服务端按设备序号认得出，不会再应用一遍
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`/api/sync${query}`, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      keepalive,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        msg = ((await res.json()) as { error?: string }).error || msg;
+      } catch {
+        /* 不是 JSON */
+      }
+      throw new SyncHttpError(res.status, msg);
     }
-    throw new SyncHttpError(res.status, msg);
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
   }
-  return (await res.json()) as T;
 }
 
 // —— 应用服务端的改动 ——
