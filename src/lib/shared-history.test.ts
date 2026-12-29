@@ -378,11 +378,24 @@ describe('a broken client cannot do more than a working one (N4)', () => {
     expect(Object.keys(s.f)).toEqual(['zh:cctv-5']);
   });
 
-  it('a device clock that is absurd is not used to shift times (the seed is kept)', () => {
+  it('a device clock that is absurd still keeps the seed (its shifted times are clamped into 2000..now)', () => {
     const s = emptyStore('e1');
     send(s, 'D', [], { deviceNow: 1e15, seed: { h: [{ k: historyKey('狂飙'), v: hv('狂飙'), ts: T0 - MIN }], p: [], f: [], r: [] } });
     expect(Object.keys(s.h)).toEqual([historyKey('狂飙')]);
-    expect(s.h[historyKey('狂飙')].ts).toBe(T0 - MIN);
+    expect(s.h[historyKey('狂飙')].ts).toBe(Date.UTC(2000, 0, 1));
+  });
+
+  it('a TV whose clock reads 1970-01-02 (no network time yet) is shifted like any other: its 30-minute-old 狂飙 第13集 beats B’s 5-day-old 第4集 (N-b, F4)', () => {
+    const s = emptyStore('e1');
+    const tvNow = DAY;
+    send(s, 'B', [], { seed: { h: [{ k: historyKey('狂飙'), v: hv('狂飙', { sourceKey: 'env_1', sourceUrl: URL_B, vodId: '9', episodeIndex: 3 }), ts: T0 - 5 * DAY }], p: [], f: [], r: [] } });
+    send(s, 'C', [], { deviceNow: tvNow, seed: { h: [{ k: historyKey('狂飙'), v: hv('狂飙', { vodId: '7', episodeIndex: 12 }), ts: tvNow - 30 * MIN }], p: [], f: [], r: [] } });
+    const r = s.h[historyKey('狂飙')];
+    expect({ by: r.by, episode: (r.v as HistoryValue).episodeIndex + 1, ts: r.ts }).toEqual({ by: 'C', episode: 13, ts: T0 - 30 * MIN });
+    // a clock that is not a positive number is not used
+    const z = emptyStore('e1');
+    send(z, 'D', [], { deviceNow: 0, seed: { h: [{ k: historyKey('繁花'), v: hv('繁花'), ts: T0 - HOUR }], p: [], f: [], r: [] } });
+    expect(z.h[historyKey('繁花')].ts).toBe(T0 - HOUR);
   });
 });
 

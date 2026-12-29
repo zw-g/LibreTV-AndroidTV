@@ -41,9 +41,8 @@ export const MAX_OPS = 500;
 export const MAX_SEED = 2000;
 /** 设备改动序号的上限（每次改动加一：一天几万次也要几百年才到） */
 export const MAX_SEQ = 2 ** 31 - 1;
-/** 设备时钟在这个范围外就不信（不拿它换算时间） */
-const SANE_CLOCK_MIN = Date.UTC(2000, 0, 1);
-const SANE_CLOCK_MAX = Date.UTC(2100, 0, 1);
+/** 换算成服务端时间后最早算到这一天（设备时钟错得离谱时，它的东西算最旧的，但照样收） */
+const EARLIEST_TS = Date.UTC(2000, 0, 1);
 
 export type Kind = 'h' | 'p' | 'f' | 'r';
 
@@ -505,11 +504,13 @@ export function applyBatch(
 ): BatchResult {
   const now = ctx.now;
   const device = batch.device;
-  const clockOk = typeof batch.now === 'number' && Number.isFinite(batch.now) && batch.now > SANE_CLOCK_MIN && batch.now < SANE_CLOCK_MAX;
+  // 设备时钟只要是个正数就拿来换算（电视开机还没对上网络时间时停在 1970 年，它记的时间照样能比）；
+  // 换算后夹在 2000 年到现在之间（时钟坏得离谱的，东西照样收，只是算最旧的）
+  const clockOk = typeof batch.now === 'number' && Number.isFinite(batch.now) && batch.now > 0;
   const skew = clockOk ? now - batch.now : 0;
   const at = (ts: unknown) => {
     const t = typeof ts === 'number' && Number.isFinite(ts) ? ts + skew : now;
-    return Math.max(0, Math.min(now, Math.round(t)));
+    return Math.max(EARLIEST_TS, Math.min(now, Math.round(t)));
   };
   const isAdult = (u?: string) => !!u && !!ctx.isAdultUrl && ctx.isAdultUrl(normalizeSourceUrl(u));
   const result: BatchResult = { acks: {}, truth: [], changed: false };
