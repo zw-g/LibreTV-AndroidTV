@@ -9,7 +9,7 @@ import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults, type AggregatedGroup } from '@/components/video-card';
 import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled, readQualities } from '@/lib/store';
 import { addSearchHistory, db } from '@/lib/db';
-import { normalizeTitle } from '@/lib/cms-parser';
+import { entryEpisode, pickEntryRow } from '@/lib/tv-entry';
 import { qualityKey } from '@/lib/quality';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
@@ -260,17 +260,9 @@ function HomeContent() {
     let entry = items.reduce((best, i) => (heightOf(i) > heightOf(best) ? i : best), items[0]);
     let index = 0;
     try {
-      const ids = new Set(items.map((i) => `${i.sourceKey}_${i.vodId}`));
-      // 同名的另一部（翻拍 / 不同年份）也在结果里时，只认来源完全对得上的记录
-      const nameUnique = groups.filter((g) => normalizeTitle(g.name) === normalizeTitle(group.name)).length === 1;
-      const norm = normalizeTitle(group.name);
-      const last = (await db.history.toArray())
-        .filter((h) => ids.has(h.id) || (nameUnique && normalizeTitle(h.title) === norm))
-        .sort((a, b) => b.timestamp - a.timestamp)[0];
+      const last = pickEntryRow(groups, group, await db.history.toArray());
       if (last) {
-        index = Math.max(0, last.episodeIndex || 0);
-        const finished = last.duration > 0 && last.playbackPosition >= last.duration - 60;
-        if (finished && last.totalEpisodes > index + 1) index += 1;
+        index = entryEpisode(last);
         const same = items.find((i) => i.sourceKey === last.sourceKey && String(i.vodId) === String(last.vodId));
         if (same) entry = same;
       }
