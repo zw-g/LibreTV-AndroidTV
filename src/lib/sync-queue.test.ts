@@ -78,6 +78,41 @@ describe('title progress: 18+ is kept out of the shared map at write time', () =
   });
 });
 
+describe('a paused player that leaves does not write its old position again', () => {
+  it('skips a resume point it already wrote at the same position (cleared or overwritten by another device meanwhile)', async () => {
+    const { q, tp } = await modules();
+    const id = progressKey('流浪地球2', 0);
+    tp.writeTitleProgress('流浪地球2', 0, 405, 7200, { adult: false });
+    const sent = [...q.pendingOps().values()];
+    q.ackOps(sent, Object.fromEntries(sent.map((o) => [o.seq, true])));
+    // another device cleared everything; this one applied it while its player sat paused at 405
+    tp.writeProgressMap(tp.SHARED_PROGRESS_KEY, {});
+    // leaving the player reports the same position once more
+    tp.writeTitleProgress('流浪地球2', 0, 405.6, 7200, { adult: false });
+    expect(read(tp.SHARED_PROGRESS_KEY)).toEqual({});
+    expect(q.pendingOps().size).toBe(0);
+    // watching on is new: written again
+    tp.writeTitleProgress('流浪地球2', 0, 412, 7200, { adult: false });
+    expect(read(tp.SHARED_PROGRESS_KEY)[id][0]).toBe(412);
+    expect([...q.pendingOps().keys()]).toEqual([`p:${id}`]);
+  });
+
+  it('updates a history row only for the episode this player is on, and only when its own position moved', async () => {
+    const { tp } = await modules();
+    const row = { episodeIndex: 2, playbackPosition: 247, duration: 2744 };
+    // another device moved the show to episode 3; this player still sits on episode 2
+    expect(tp.historyProgressChanged('env_12_1', row, 1, 200, 2744)).toBe(false);
+    // same episode, moved: update
+    expect(tp.historyProgressChanged('env_12_1', row, 2, 300, 2744)).toBe(true);
+    // the same position reported again (pause, then leaving the player): no second write
+    expect(tp.historyProgressChanged('env_12_1', { ...row, playbackPosition: 600 }, 2, 300.5, 2744)).toBe(false);
+    // no row (replaced by another device's row on another line): nothing to update
+    expect(tp.historyProgressChanged('env_12_1', undefined, 2, 320, 2744)).toBe(false);
+    // unchanged against the row itself
+    expect(tp.historyProgressChanged('env_9_1', { ...row, playbackPosition: 330 }, 2, 331, 2744)).toBe(false);
+  });
+});
+
 describe('change queue', () => {
   it('keeps one op per key (the latest, with the revision seen when it was made) and increasing seqs', async () => {
     const { q } = await modules();

@@ -5,7 +5,7 @@ import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
 import { HISTORY_CAP } from './shared-history';
 import { noteHistory, noteHistoryClear, noteHistoryDelete, syncEnabled } from './sync-queue';
-import { SHARED_PROGRESS_KEY, writeProgressMap } from './title-progress';
+import { SHARED_PROGRESS_KEY, historyProgressChanged, writeProgressMap } from './title-progress';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -129,13 +129,15 @@ export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<vo
 export async function updateHistoryProgress(
   sourceKey: string,
   vodId: string,
+  episodeIndex: number,
   position: number,
   duration: number
 ): Promise<void> {
   const id = `${sourceKey}_${vodId}`;
   const existing = await db.history.get(id);
-  if (!existing) return;
-  if (Math.abs(existing.playbackPosition - position) < 2 && Math.abs(existing.duration - duration) < 2) return;
+  // 这一行还是这个播放器在播的这一集、位置真变了才写（共享观看历史：别的设备可能已经把它带到了另一集，
+  // 或者暂停后离开播放页又报了一次同一个位置）
+  if (!existing || !historyProgressChanged(id, existing, episodeIndex, position, duration)) return;
   const patch = { playbackPosition: position, duration, timestamp: Date.now() };
   noteHistory({ ...existing, ...patch });
   await db.history.update(id, patch);

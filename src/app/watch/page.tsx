@@ -164,7 +164,7 @@ function WatchContent() {
     (position: number, duration: number) => {
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
-        if (!adultMode) updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+        if (!adultMode) updateHistoryProgress(sourceKey, vodId || currentUrl, currentIndex, position, duration).catch(() => {});
         // 按片名记的进度（各设备共用）：电视播放页自己记（它知道在播的是哪条线路）；服务端关了共享时电脑上不记（和以前一样）
         if (!isTv && syncEnabled() !== false) {
           writeTitleProgress(videoTitle, currentIndex, position, duration, {

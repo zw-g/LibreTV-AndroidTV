@@ -48,6 +48,36 @@ export function capProgressMap(map: TitleProgressMap): TitleProgressMap {
   return map;
 }
 
+// —— 同一个位置不写第二遍 ——
+// 暂停时播放器报一次位置，离开播放页时又报一次同一个位置。这中间别的设备可能已经改了它（看到了更后面、
+// 换了一集）或者清空了：旧位置再写回去，就会盖掉别人更新的进度、把清掉的又带回来。所以这台设备为某个键
+// 写过的位置，没变就不再写；真接着看了（位置变了）才算新的改动。
+const lastWritten = new Map<string, number>();
+
+function sameAsLastWrite(key: string, position: number): boolean {
+  const prev = lastWritten.get(key);
+  return prev !== undefined && Math.abs(prev - position) < 2;
+}
+
+/**
+ * 这一行观看记录要不要更新进度（db.ts updateHistoryProgress 用）：这一行还在、集数和这个播放器在播的一致
+ * （别的设备把这部片带到了另一集时，停在旧一集的播放器不该把自己的位置写上去），位置确实变了，
+ * 也不是这台设备刚写过的同一个位置。返回 true 时记下这次的位置。
+ */
+export function historyProgressChanged(
+  id: string,
+  row: { episodeIndex: number; playbackPosition: number; duration: number } | undefined,
+  episodeIndex: number,
+  position: number,
+  duration: number
+): boolean {
+  if (!row || row.episodeIndex !== episodeIndex) return false;
+  if (Math.abs(row.playbackPosition - position) < 2 && Math.abs(row.duration - duration) < 2) return false;
+  if (sameAsLastWrite(`h:${id}`, position)) return false;
+  lastWritten.set(`h:${id}`, position);
+  return true;
+}
+
 const entryPosition = (e: TitleProgressEntry | undefined): number | undefined =>
   Array.isArray(e) && typeof e[0] === 'number' ? e[0] : undefined;
 
@@ -81,6 +111,9 @@ export function writeTitleProgress(title: string, index: number, position: numbe
     return;
   }
   map[id] = [Math.floor(position), Math.floor(duration), Date.now()];
+  // 和这台设备上次为它写的是同一个位置（暂停后离开播放页）：不再写，免得盖掉别的设备新改的、带回清掉的
+  if (sameAsLastWrite(`p:${key}:${id}`, position)) return;
+  lastWritten.set(`p:${key}:${id}`, position);
   writeProgressMap(key, capProgressMap(map));
   if (!opts.adult) noteTitleProgress(id, position, duration, opts.sourceUrl);
 }
