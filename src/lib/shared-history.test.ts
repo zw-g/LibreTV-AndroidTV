@@ -270,7 +270,7 @@ describe('first sync: union of every device, one row per title, newest wins', ()
     expect(r.seed.h[0]).toMatchObject({ k: historyKey('繁花'), ts: T0 - HOUR });
     expect((r.seed.h[0].v as HistoryValue).episodeIndex).toBe(2);
     expect(r.backupRows.map((x) => x.id).sort()).toEqual(['env_0_1', 'env_1_7']);
-    expect(r.excluded).toMatchObject({ adultRows: 1, unknownRows: 1 });
+    expect(r.excluded).toMatchObject({ rows: 2 });
     expect(r.seed.f).toEqual(['zh:cctv-1']);
     expect(r.seed.r).toEqual(['zh:cctv-5', 'zh:cctv-1']);
   });
@@ -306,7 +306,7 @@ describe('first sync: union of every device, one row per title, newest wins', ()
       [progressKey('繁花', 5), progressKey('没有观看记录', 0), progressKey('某成人片', 0), progressKey('删掉的源上的片', 0)].sort()
     );
     expect(Object.keys(r.shared).sort()).toEqual([progressKey('繁花', 0), progressKey('繁花', 1)].sort());
-    expect(r.excluded.localProgress).toBe(4);
+    expect(r.excluded.titleProgress).toBe(4);
   });
 });
 

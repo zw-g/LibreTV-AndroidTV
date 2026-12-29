@@ -194,7 +194,8 @@ export interface SeedResult {
   keepLocal: TitleProgressMap;
   /** 备份用：能共享的原始观看记录（同名多条也都在） */
   backupRows: HistoryRow[];
-  excluded: { adultRows: number; unknownRows: number; localProgress: number };
+  /** 没上传的有多少：观看记录（18+ 的和认不出来源的合成一个数，不单记 18+ 有几条）、只留本机的进度 */
+  excluded: { rows: number; titleProgress: number };
 }
 
 export interface ApplyPlan {
@@ -254,18 +255,19 @@ export function cleanHistoryValue(v: unknown): HistoryValue | null {
   const title = cleanStr(o.title, MAX_TITLE);
   const sourceKey = cleanStr(o.sourceKey, 120);
   const vodId = cleanStr(o.vodId, MAX_URL);
-  if (!title || !sourceKey || !vodId || !historyKey(title)) return null;
+  // 没有源地址的（很早以前的记录）只剩源在列表里的位置：认不出是不是 18+，不收
+  const sourceUrl = cleanStr(o.sourceUrl, MAX_URL);
+  if (!title || !sourceKey || !vodId || !historyKey(title) || !sourceUrl || !/^https?:\/\//i.test(sourceUrl)) return null;
   const out: HistoryValue = {
     title,
     sourceKey,
+    sourceUrl,
     vodId,
     episodeIndex: Math.floor(cleanNum(o.episodeIndex)),
     totalEpisodes: Math.floor(cleanNum(o.totalEpisodes)),
     playbackPosition: cleanNum(o.playbackPosition),
     duration: cleanNum(o.duration),
   };
-  const sourceUrl = cleanStr(o.sourceUrl, MAX_URL);
-  if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) out.sourceUrl = sourceUrl;
   const pic = cleanStr(o.pic, MAX_URL);
   if (pic) out.pic = pic;
   return out;
@@ -612,16 +614,13 @@ function validEntry(e: unknown): e is TitleProgressEntry {
 export function buildSeed(local: LocalData, classify: (sourceKey: string, sourceUrl?: string) => SourceClass): SeedResult {
   const sharedRows: HistoryRow[] = [];
   const blocked = new Set<string>();
-  let adultRows = 0;
-  let unknownRows = 0;
+  let leftOut = 0;
   for (const r of local.rows) {
-    const c = classify(r.sourceKey, r.sourceUrl);
-    if (c === 'shared') {
+    if (classify(r.sourceKey, r.sourceUrl) === 'shared') {
       sharedRows.push(r);
       continue;
     }
-    if (c === 'adult') adultRows += 1;
-    else unknownRows += 1;
+    leftOut += 1;
     blocked.add(historyKey(r.title));
   }
   const best = new Map<string, HistoryRow>();
@@ -655,7 +654,7 @@ export function buildSeed(local: LocalData, classify: (sourceKey: string, source
     shared,
     keepLocal,
     backupRows: sharedRows,
-    excluded: { adultRows, unknownRows, localProgress: Object.keys(keepLocal).length },
+    excluded: { rows: leftOut, titleProgress: Object.keys(keepLocal).length },
   };
 }
 

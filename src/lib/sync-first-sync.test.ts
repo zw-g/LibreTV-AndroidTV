@@ -258,3 +258,65 @@ describe('first sync: everything the device held is still on it, or in its snaps
     expect(violations(before, db, mine, srv.store())).toEqual([]);
   });
 });
+
+describe('nothing keyed by a list position is taken for non-18+ (B2), and the snapshot names no 18+ count (N13)', () => {
+  const URL_NEW = 'https://inserted-later.example/api.php/provide/vod';
+  // the list when the zone played was [普通一, 普通二, 18+]; a normal line was added above the 18+ one since
+  const SOURCES_NOW = [{ name: '普通一', url: URL_N1 }, { name: '普通二', url: URL_N2 }, { name: '新加的', url: URL_NEW }, { name: '[18+] 成人', url: URL_ADULT, isAdult: true }];
+
+  it('per-line progress stays on the device and out of the request and the snapshot, even when its env_<i> is a normal line today', async () => {
+    browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES_NOW);
+    const db = fakeDb();
+    fake.db = db;
+    db.history.m.set('env_0_101', row('env_0_101', '繁花', URL_N1, 1, now - HOUR));
+    const lines = [
+      { key: 'env_0_101_1', position: 60, duration: 2400, updatedAt: now - HOUR },
+      { key: 'env_2_88231_0', position: 777, duration: 1800, updatedAt: now - 2 * HOUR },
+    ];
+    for (const l of lines) db.progress.m.set(l.key, { ...l });
+    const engine = await startEngine(srv, SOURCES_NOW);
+    engine.stopSync();
+    expect(JSON.parse(localStorage.getItem('libretv-sync') || '{}').seeded).toBe(true);
+    expect(srv.calls.filter((c) => c.body?.includes('88231'))).toEqual([]);
+    const snap = srv.snapshots()[0];
+    expect(snap).toBeDefined();
+    expect(snap.progress ?? []).toEqual([]);
+    expect([...db.progress.m.values()]).toEqual(lines);
+  });
+
+  it('a history row without a source address (only its list position) is not shared, not in the snapshot, and stays on the device', async () => {
+    browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES_NOW);
+    const db = fakeDb();
+    fake.db = db;
+    const old = row('env_2_500', '旧片', undefined, 3, now - DAY);
+    db.history.m.set(old.id, { ...old });
+    db.history.m.set('env_0_101', row('env_0_101', '繁花', URL_N1, 1, now - HOUR));
+    localStorage.setItem('libretv-tv-progress', JSON.stringify({ '旧片#3': [400, 1800, now - DAY], '繁花#1': [60, 2400, now - HOUR] }));
+    const engine = await startEngine(srv, SOURCES_NOW);
+    engine.stopSync();
+    expect(srv.calls.filter((c) => c.body?.includes('旧片'))).toEqual([]);
+    expect(JSON.stringify(srv.snapshots())).not.toContain('旧片');
+    expect(Object.keys(srv.store().h)).toEqual(['繁花']);
+    expect(db.history.m.get('env_2_500')).toEqual(old);
+    expect(JSON.parse(localStorage.getItem('libretv-tv-progress-local') || '{}')).toEqual({ '旧片#3': [400, 1800, now - DAY] });
+  });
+
+  it('the snapshot records one count of rows left out, not how many were 18+', async () => {
+    browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES_NOW);
+    const db = fakeDb();
+    fake.db = db;
+    db.history.m.set('env_0_101', row('env_0_101', '繁花', URL_N1, 1, now - HOUR));
+    db.history.m.set('env_3_7', row('env_3_7', '某成人片乙', URL_ADULT, 0, now - HOUR));
+    db.history.m.set('env_9_8', row('env_9_8', '狂飙', URL_GONE, 2, now - HOUR));
+    localStorage.setItem('libretv-tv-progress', JSON.stringify({ '某成人片乙#0': [100, 1800, now - HOUR] }));
+    const engine = await startEngine(srv, SOURCES_NOW);
+    engine.stopSync();
+    expect(srv.snapshots()[0].excluded).toEqual({ rows: 2, titleProgress: 1 });
+  });
+});

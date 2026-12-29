@@ -121,4 +121,40 @@ describe('shared history store on disk', () => {
     process.env.SHARED_HISTORY = '1';
     expect(isSharedHistoryEnabled()).toBe(true);
   });
+
+  it("writes only what it can vouch for from an older client's backup: no per-line progress, no row without a source address, one count of rows left out (B2, N4, N13)", async () => {
+    const { syncBatch } = await storeModule();
+    const now = Date.now();
+    const res = syncBatch({
+      device: 'tv-a',
+      since: 0,
+      now,
+      seed: { h: [{ k: '繁花', v: hv('繁花'), ts: now - 1000 }], p: [], f: [], r: [] },
+      backup: {
+        history: [
+          { ...hv('繁花'), id: 'env_0_1', timestamp: now - 1000 },
+          { title: '旧片', sourceKey: 'env_1', vodId: '2', episodeIndex: 0, totalEpisodes: 1, playbackPosition: 1, duration: 9, id: 'env_1_2', timestamp: now },
+        ],
+        progress: [{ key: 'env_0_1_0', position: 60, duration: 2400, updatedAt: now }],
+        titleProgress: { '繁花#1': [180, 2400, now - 1000] },
+      },
+      excluded: { adultRows: 1, unknownRows: 2, localProgress: 3, progressRows: 4, anything: { titles: ['任意内容'] } },
+    });
+    const snap = JSON.parse(fs.readFileSync(path.join(dir, 'shared-history', 'snapshots', res.snapshot!), 'utf8'));
+    expect(snap.history.map((r: { id: string }) => r.id)).toEqual(['env_0_1']);
+    expect(snap.progress).toBeUndefined();
+    expect(snap.titleProgress).toEqual({ '繁花#1': [180, 2400, now - 1000] });
+    expect(snap.excluded).toEqual({ rows: 3, titleProgress: 3 });
+  });
+
+  it('refuses a history value without a source address: its 18+ flag cannot be checked (B2)', async () => {
+    const { syncBatch } = await storeModule();
+    const now = Date.now();
+    const noUrl = { title: '旧片', sourceKey: 'env_1', vodId: '2', episodeIndex: 0, totalEpisodes: 1, playbackPosition: 1, duration: 9 };
+    const first = syncBatch({ device: 'tv-a', since: 0, now, seed: { h: [{ k: '旧片', v: noUrl, ts: now - 1000 }], p: [], f: [], r: [] } });
+    const res = syncBatch({ device: 'tv-b', epoch: first.epoch, since: first.rev, now, ops: [{ kind: 'h', k: '旧片', v: noUrl, ts: now, base: first.rev, seq: 1 }] });
+    expect(res.acks).toEqual({ 1: false });
+    expect(res.records).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'shared-history', 'store.json'), 'utf8')).h).toEqual({});
+  });
 });

@@ -22,7 +22,8 @@ import {
  *   进程级单例挂在 globalThis 上（Next.js 各路由分别打包，模块级变量可能有好几份）；
  * - 首次同步的备份：每台设备第一次同步前的本机数据，写到 data/shared-history/snapshots/ 下各自的文件，
  *   程序从不删除（家里各台电视原有观看记录的备份）；
- * - 18+：DEFAULT_SOURCES 里标了 [18+] 的源，它们的观看记录和进度一律不收（客户端本来就不发，这里再挡一次）。
+ * - 18+：DEFAULT_SOURCES 里标了 [18+] 的源，它们的观看记录和进度一律不收（客户端本来就不发，这里再挡一次）；
+ *   只认源地址：没有地址的观看记录、按线路记的进度（键是源在列表里的位置，片源文件一改就对不上）都不收、不进备份。
  */
 
 const DATA_DIR = process.env.LIBRETV_DATA_DIR || path.join(process.cwd(), 'data');
@@ -37,7 +38,7 @@ export function isSharedHistoryEnabled(): boolean {
 
 interface Runtime {
   store: Store | null;
-  adult: { raw: string; urls: Set<string>; keys: Set<string> } | null;
+  adult: { raw: string; urls: Set<string> } | null;
 }
 
 const G = globalThis as unknown as { __libretvSharedHistory?: Runtime };
@@ -85,44 +86,55 @@ function save(store: Store): void {
   fs.renameSync(tmp, STORE_FILE);
 }
 
-/** 预置源里的 18+ 源（地址、key）：随环境变量变化重算 */
-function adultSources(): { urls: Set<string>; keys: Set<string> } {
+/** 预置源里的 18+ 源地址：随环境变量变化重算 */
+function adultSources(): { urls: Set<string> } {
   const raw = process.env.DEFAULT_SOURCES || '';
   if (R.adult?.raw === raw) return R.adult;
   const list = getEnvSources().filter((s) => s.isAdult);
-  R.adult = { raw, urls: new Set(list.map((s) => normalizeSourceUrl(s.url))), keys: new Set(list.map((s) => s.key)) };
+  R.adult = { raw, urls: new Set(list.map((s) => normalizeSourceUrl(s.url))) };
   return R.adult;
 }
 
 const isAdultUrl = (u: string) => adultSources().urls.has(normalizeSourceUrl(u));
 
-/** 首次同步时设备带来的备份（原样存档，只再挡一次 18+） */
+/**
+ * 首次同步时设备带来的备份（原样存档，只再挡一次 18+）。旧版客户端还会带 progress（按线路记的进度），不存。
+ */
 export interface Backup {
   history?: Array<Record<string, unknown>>;
   titleProgress?: Record<string, unknown>;
-  progress?: Array<Record<string, unknown>>;
   fav?: unknown[];
   recent?: unknown[];
+  /** 旧版客户端会带（按线路记的进度）：不存 */
+  progress?: unknown;
 }
 
 function filterBackup(b: Backup | undefined): Backup {
-  const { urls, keys } = adultSources();
-  const adultKey = (k: unknown) => typeof k === 'string' && [...keys].some((a) => k.startsWith(`${a}_`));
+  const { urls } = adultSources();
+  const httpUrl = (u: unknown) => typeof u === 'string' && /^https?:\/\//i.test(u);
   return {
     history: (Array.isArray(b?.history) ? b.history : []).filter(
-      (r) => r && typeof r === 'object' && !urls.has(normalizeSourceUrl(String(r.sourceUrl ?? ''))) && !(!r.sourceUrl && keys.has(String(r.sourceKey)))
+      (r) => r && typeof r === 'object' && httpUrl(r.sourceUrl) && !urls.has(normalizeSourceUrl(String(r.sourceUrl)))
     ),
     titleProgress: b?.titleProgress && typeof b.titleProgress === 'object' ? b.titleProgress : {},
-    progress: (Array.isArray(b?.progress) ? b.progress : []).filter((r) => r && typeof r === 'object' && !adultKey(r.key)),
     fav: Array.isArray(b?.fav) ? b.fav : [],
     recent: Array.isArray(b?.recent) ? b.recent : [],
   };
 }
 
+/** 备份里记的「没上传的有多少」：只留两个数（18+ 的不单独记）；旧版客户端分开报的合起来 */
+function cleanExcluded(x: unknown): { rows: number; titleProgress: number } {
+  const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 1e6) : 0);
+  return {
+    rows: 'rows' in o ? n(o.rows) : n(o.adultRows) + n(o.unknownRows),
+    titleProgress: 'titleProgress' in o ? n(o.titleProgress) : n(o.localProgress),
+  };
+}
+
 function writeSnapshot(device: string, tv: boolean, epoch: string, backup: Backup, excluded: unknown): string | undefined {
   const data = filterBackup(backup);
-  const empty =
-    !data.history?.length && !Object.keys(data.titleProgress ?? {}).length && !data.progress?.length && !data.fav?.length && !data.recent?.length;
+  const empty = !data.history?.length && !Object.keys(data.titleProgress ?? {}).length && !data.fav?.length && !data.recent?.length;
   if (empty) return undefined;
   fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
   const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${device}.json`;
@@ -130,7 +142,7 @@ function writeSnapshot(device: string, tv: boolean, epoch: string, backup: Backu
   const tmp = `${file}.tmp`;
   const fd = fs.openSync(tmp, 'w');
   try {
-    fs.writeSync(fd, JSON.stringify({ version: 1, device, tv, savedAt: new Date().toISOString(), epoch, excluded, ...data }, null, 1));
+    fs.writeSync(fd, JSON.stringify({ version: 1, device, tv, savedAt: new Date().toISOString(), epoch, excluded: cleanExcluded(excluded), ...data }, null, 1));
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);

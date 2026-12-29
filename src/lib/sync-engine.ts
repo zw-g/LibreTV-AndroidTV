@@ -53,8 +53,6 @@ const FOCUS_PULL_MIN_MS = 5_000;
 const BATCH_OPS = 200;
 /** 页面关闭时用 keepalive 发：浏览器限制 64KB */
 const KEEPALIVE_BYTES = 60_000;
-/** 首次同步备份里按线路记的进度最多带这么多条（最新的） */
-const BACKUP_PROGRESS_MAX = 5000;
 
 class SyncHttpError extends Error {
   constructor(
@@ -107,11 +105,15 @@ function knownSources(): SourceConfig[] {
   return [...E.envSources, ...st.envSources, ...st.customAPIs];
 }
 
-/** 普通源 shared；18+ 源 adult；本机认不出来（比如已经从片源文件里删掉）unknown——只有 shared 的才共享 */
-export function classifySource(sourceKey: string, sourceUrl?: string): SourceClass {
-  const list = knownSources();
+/**
+ * 普通源 shared；18+ 源 adult；本机认不出来（比如已经从片源文件里删掉）unknown——只有 shared 的才共享。
+ * 只按源地址认：源 key（env_<i>、sub_<hash>_<i>）是源在列表里的位置，片源文件一改就对不上了，
+ * 没有地址的（很早以前的记录）一律算认不出来。
+ */
+export function classifySource(_sourceKey: string, sourceUrl?: string): SourceClass {
   const url = normalizeSourceUrl(sourceUrl);
-  const matches = url ? list.filter((s) => normalizeSourceUrl(s.url) === url) : list.filter((s) => s.key === sourceKey);
+  if (!url) return 'unknown';
+  const matches = knownSources().filter((s) => normalizeSourceUrl(s.url) === url);
   if (matches.length === 0) return 'unknown';
   return matches.some((s) => s.isAdult) ? 'adult' : 'shared';
 }
@@ -123,15 +125,6 @@ function remapKey(sourceKey: string, sourceUrl?: string): string {
   const matches = knownSources().filter((s) => normalizeSourceUrl(s.url) === url);
   if (matches.length === 0) return sourceKey;
   return (matches.find((s) => s.key === sourceKey) ?? matches[0]).key;
-}
-
-/** 按线路记的进度键 `${sourceKey}_${vodId}_${集}`：属于哪个源 */
-function classifyProgressKey(key: string): SourceClass {
-  const owner = knownSources()
-    .filter((s) => key.startsWith(`${s.key}_`))
-    .sort((a, b) => b.key.length - a.key.length)[0];
-  if (!owner) return 'unknown';
-  return owner.isAdult ? 'adult' : 'shared';
 }
 
 // —— 本机数据 ——
@@ -233,8 +226,6 @@ async function firstSync(): Promise<void> {
     recent: readStrings(LIVE_RECENT_KEY),
   };
   const r = buildSeed(local, classifySource);
-  const allProgress = await db.progress.orderBy('updatedAt').reverse().limit(BACKUP_PROGRESS_MAX).toArray();
-  const progress = allProgress.filter((e) => classifyProgressKey(e.key) === 'shared');
   // 说不清来历的旧进度（可能是 18+ 专区里播的）挪到本机表：照样能续播，但不上传
   if (Object.keys(r.keepLocal).length > 0) {
     const localMap: TitleProgressMap = readProgressMap(LOCAL_PROGRESS_KEY);
@@ -250,8 +241,9 @@ async function firstSync(): Promise<void> {
     now: Date.now(),
     tv: isTv(),
     seed,
-    backup: { history: r.backupRows, titleProgress: r.shared, progress, fav: local.fav, recent: local.recent },
-    excluded: { ...r.excluded, progressRows: allProgress.length - progress.length },
+    // 按线路记的进度不上传（键是源在列表里的位置，认不准是不是 18+；首次同步也不动它，它一直在设备上）
+    backup: { history: r.backupRows, titleProgress: r.shared, fav: local.fav, recent: local.recent },
+    excluded: r.excluded,
   });
   // 首次同步之前攒下的改动都已经在本机数据里了，跟着这次一起上去了
   dropOps((o) => o.seq <= seqAtSeed);
