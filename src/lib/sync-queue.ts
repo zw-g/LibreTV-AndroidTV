@@ -1,4 +1,4 @@
-import { historyKey, pendingId, type HistoryValue, type SourceClass, type SyncOp } from './shared-history';
+import { RECENT_CAP, historyKey, pendingId, type HistoryValue, type SourceClass, type SyncOp } from './shared-history';
 
 /**
  * 共享观看历史：本机改动队列（共享规则见 lib/shared-history.ts，网络部分见 lib/sync-engine.ts）。
@@ -174,6 +174,11 @@ function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' 
   if (op.v) full.v = op.v;
   if (op.u) full.u = op.u;
   Q.ops.set(pendingId(op.kind, op.k), full);
+  if (op.kind === 'r') {
+    // 最近看只留 30 个：攒着的「看了哪个台」也只留最新的 30 条（连不上服务器时一直换台，队列不跟着涨）
+    const recent = [...Q.ops.entries()].filter(([, o]) => o.kind === 'r').sort(([, a], [, b]) => a.seq - b.seq);
+    for (const [id] of recent.slice(0, Math.max(0, recent.length - RECENT_CAP))) Q.ops.delete(id);
+  }
   write();
   Q.listener?.(urgent);
 }

@@ -241,3 +241,17 @@ describe('two pages of one device share one queue (two tabs, or a page restored 
     ]);
   });
 });
+
+describe('the queue stays small while the server cannot be reached (N2)', () => {
+  it('keeps at most the 30 newest 最近看 changes (the list itself holds 30)', async () => {
+    const { q } = await modules();
+    for (let i = 0; i < 50; i++) q.noteLiveRecent(`zh:ch-${i}`);
+    q.noteLiveFav('zh:ch-fav', true);
+    const ops = [...q.pendingOps().values()];
+    const recent = ops.filter((o) => o.kind === 'r').map((o) => o.k);
+    expect(recent).toHaveLength(30);
+    expect(recent).toEqual(Array.from({ length: 30 }, (_, i) => `zh:ch-${i + 20}`));
+    expect(ops.filter((o) => o.kind === 'f')).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(q.SYNC_STATE_KEY) || '{}').ops).toHaveLength(31);
+  });
+});

@@ -146,6 +146,8 @@ function writeJson(key: string, v: unknown): void {
   }
 }
 
+const byteLength = (s: string): number => new TextEncoder().encode(s).length;
+
 const isTv = () => typeof navigator !== 'undefined' && /LibreTV-TV/.test(navigator.userAgent);
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
@@ -361,7 +363,8 @@ async function push(keepalive = false): Promise<void> {
   let ops = outgoing().slice(0, BATCH_OPS);
   if (ops.length === 0) return keepalive ? undefined : pullOnly();
   const body = (list: SyncOp[]) => ({ device: s.device, epoch: s.epoch, since: s.rev, now: Date.now(), tv: isTv(), ops: list });
-  if (keepalive) while (ops.length > 1 && JSON.stringify(body(ops)).length > KEEPALIVE_BYTES) ops = ops.slice(0, Math.ceil(ops.length / 2));
+  // 浏览器给 keepalive 请求的上限按字节算（中文一个字 3 字节）：超了就只发前一半，剩下的回到前台再发
+  if (keepalive) while (ops.length > 1 && byteLength(JSON.stringify(body(ops))) > KEEPALIVE_BYTES) ops = ops.slice(0, Math.ceil(ops.length / 2));
   E.lastPush = Date.now();
   const res = await call<PushResponse>('POST', body(ops), '', keepalive);
   if (res.reseed) {
