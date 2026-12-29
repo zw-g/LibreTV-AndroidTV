@@ -5,6 +5,7 @@ import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
+import { isSharedHistoryEnabled } from '@/lib/shared-history-store';
 
 export const runtime = 'nodejs';
 
@@ -27,5 +28,7 @@ export async function GET(req: Request) {
     defaultRecommendSource: getEnvRecommendSource() ?? null,
     // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时为 null）
     defaultImageMode: getEnvImageMode() ?? null,
+    // 各设备共用一份观看记录 / 续播进度 / 直播收藏（SHARED_HISTORY=0 关闭）
+    sharedHistory: isSharedHistoryEnabled(),
   });
 }

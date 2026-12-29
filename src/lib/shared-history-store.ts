@@ -1,0 +1,181 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getEnvSources } from './env-sources';
+import {
+  applyBatch,
+  emptyStore,
+  normalizeSourceUrl,
+  prune,
+  pull,
+  type BatchResult,
+  type Pull,
+  type Seed,
+  type Store,
+  type SyncOp,
+} from './shared-history';
+
+/**
+ * 共享观看历史（服务端存储）。合并规则在 lib/shared-history.ts（纯函数），这里只管：
+ * - 开关：SHARED_HISTORY=0（或 off / false / no）关掉，客户端就和以前一样各记各的；
+ * - 存储：data/shared-history/store.json，每批改动处理完同步写盘（先写临时文件再改名，断电不会写坏）；
+ *   进程级单例挂在 globalThis 上（Next.js 各路由分别打包，模块级变量可能有好几份）；
+ * - 首次同步的备份：每台设备第一次同步前的本机数据，写到 data/shared-history/snapshots/ 下各自的文件，
+ *   程序从不删除（家里各台电视原有观看记录的备份）；
+ * - 18+：DEFAULT_SOURCES 里标了 [18+] 的源，它们的观看记录和进度一律不收（客户端本来就不发，这里再挡一次）。
+ */
+
+const DATA_DIR = process.env.LIBRETV_DATA_DIR || path.join(process.cwd(), 'data');
+const DIR = path.join(DATA_DIR, 'shared-history');
+const STORE_FILE = path.join(DIR, 'store.json');
+const SNAPSHOT_DIR = path.join(DIR, 'snapshots');
+
+export function isSharedHistoryEnabled(): boolean {
+  const v = (process.env.SHARED_HISTORY ?? '').trim().toLowerCase();
+  return !['0', 'off', 'false', 'no'].includes(v);
+}
+
+interface Runtime {
+  store: Store | null;
+  adult: { raw: string; urls: Set<string>; keys: Set<string> } | null;
+}
+
+const G = globalThis as unknown as { __libretvSharedHistory?: Runtime };
+const R: Runtime = (G.__libretvSharedHistory ??= { store: null, adult: null });
+
+function isStore(v: unknown): v is Store {
+  if (!v || typeof v !== 'object') return false;
+  const s = v as Partial<Store>;
+  return (
+    s.version === 1 &&
+    typeof s.epoch === 'string' &&
+    typeof s.rev === 'number' &&
+    ['h', 'p', 'f', 'r'].every((k) => !!s[k as 'h'] && typeof s[k as 'h'] === 'object')
+  );
+}
+
+function load(): Store {
+  if (R.store) return R.store;
+  try {
+    const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')) as unknown;
+    if (isStore(raw)) {
+      R.store = raw;
+      return raw;
+    }
+    throw new Error('格式不对');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      // 读不了：原文件留着备查，从空的开始（各设备会用本机数据重新做一次首次同步，记录不丢）
+      try {
+        fs.renameSync(STORE_FILE, `${STORE_FILE}.unreadable-${Date.now()}`);
+      } catch {
+        /* 没有文件可挪 */
+      }
+      console.warn('[LibreTV] 共享观看历史读取失败，已另存原文件并重新开始：', err instanceof Error ? err.message : err);
+    }
+  }
+  R.store = emptyStore(crypto.randomUUID());
+  return R.store;
+}
+
+function save(store: Store): void {
+  fs.mkdirSync(DIR, { recursive: true });
+  const tmp = `${STORE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(store));
+  fs.renameSync(tmp, STORE_FILE);
+}
+
+/** 预置源里的 18+ 源（地址、key）：随环境变量变化重算 */
+function adultSources(): { urls: Set<string>; keys: Set<string> } {
+  const raw = process.env.DEFAULT_SOURCES || '';
+  if (R.adult?.raw === raw) return R.adult;
+  const list = getEnvSources().filter((s) => s.isAdult);
+  R.adult = { raw, urls: new Set(list.map((s) => normalizeSourceUrl(s.url))), keys: new Set(list.map((s) => s.key)) };
+  return R.adult;
+}
+
+const isAdultUrl = (u: string) => adultSources().urls.has(normalizeSourceUrl(u));
+
+/** 首次同步时设备带来的备份（原样存档，只再挡一次 18+） */
+export interface Backup {
+  history?: Array<Record<string, unknown>>;
+  titleProgress?: Record<string, unknown>;
+  progress?: Array<Record<string, unknown>>;
+  fav?: unknown[];
+  recent?: unknown[];
+}
+
+function filterBackup(b: Backup | undefined): Backup {
+  const { urls, keys } = adultSources();
+  const adultKey = (k: unknown) => typeof k === 'string' && [...keys].some((a) => k.startsWith(`${a}_`));
+  return {
+    history: (Array.isArray(b?.history) ? b.history : []).filter(
+      (r) => r && typeof r === 'object' && !urls.has(normalizeSourceUrl(String(r.sourceUrl ?? ''))) && !(!r.sourceUrl && keys.has(String(r.sourceKey)))
+    ),
+    titleProgress: b?.titleProgress && typeof b.titleProgress === 'object' ? b.titleProgress : {},
+    progress: (Array.isArray(b?.progress) ? b.progress : []).filter((r) => r && typeof r === 'object' && !adultKey(r.key)),
+    fav: Array.isArray(b?.fav) ? b.fav : [],
+    recent: Array.isArray(b?.recent) ? b.recent : [],
+  };
+}
+
+function writeSnapshot(device: string, tv: boolean, epoch: string, backup: Backup, excluded: unknown): string | undefined {
+  const data = filterBackup(backup);
+  const empty =
+    !data.history?.length && !Object.keys(data.titleProgress ?? {}).length && !data.progress?.length && !data.fav?.length && !data.recent?.length;
+  if (empty) return undefined;
+  fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${device}.json`;
+  const file = path.join(SNAPSHOT_DIR, name);
+  const tmp = `${file}.tmp`;
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeSync(fd, JSON.stringify({ version: 1, device, tv, savedAt: new Date().toISOString(), epoch, excluded, ...data }, null, 1));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+  return name;
+}
+
+export interface SyncRequest {
+  device: string;
+  epoch?: string;
+  since: number;
+  now: number;
+  tv?: boolean;
+  ops?: SyncOp[];
+  seed?: Seed;
+  backup?: Backup;
+  excluded?: unknown;
+}
+
+export type SyncResponse = Pull & Partial<Pick<BatchResult, 'acks' | 'truth'>> & { snapshot?: string; reseed?: boolean };
+
+/** 拉取：since 之后的改动 */
+export function pullChanges(since: number, epoch?: string): Pull {
+  return pull(load(), since, epoch);
+}
+
+/**
+ * 一次推送（也顺带拉取）。首次同步（带 seed）先把备份写进自己的文件——写不成就整批不收（抛错），
+ * 然后在副本上合并，写盘成功才换上，写盘失败设备会重发。
+ */
+export function syncBatch(req: SyncRequest): SyncResponse {
+  const store = load();
+  if (!req.seed && req.epoch !== store.epoch) {
+    // 设备记的是另一份数据（服务端数据删了重来）：让它用本机数据重新做首次同步
+    return { ...pull(store, 0), reseed: true };
+  }
+  let snapshot: string | undefined;
+  if (req.seed) snapshot = writeSnapshot(req.device, !!req.tv, store.epoch, req.backup ?? {}, req.excluded);
+  const next = structuredClone(store);
+  const now = Date.now();
+  const res = applyBatch(next, { device: req.device, now: req.now, ops: req.ops, seed: req.seed }, { now, isAdultUrl });
+  const pruned = prune(next, now);
+  if (res.changed || pruned) save(next);
+  R.store = next;
+  const lists = !!req.seed || (req.ops ?? []).some((o) => o && (o.kind === 'f' || o.kind === 'r'));
+  return { ...pull(next, req.seed ? 0 : req.since, req.seed ? undefined : req.epoch, lists), acks: res.acks, truth: res.truth, snapshot };
+}

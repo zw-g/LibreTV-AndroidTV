@@ -179,6 +179,8 @@ export interface AuthStatusResponse {
   defaultRecommendSource: 'douban' | 'bangumi' | 'hot-list' | null;
   /** 部署者通过 DEFAULT_IMAGE_MODE 环境变量指定的封面图加载方式默认值（未配置时为 null） */
   defaultImageMode: 'direct' | 'proxy' | null;
+  /** 服务端开着「共享观看历史」（SHARED_HISTORY=0 关闭；旧服务端没有这个字段 = 没有这个功能） */
+  sharedHistory?: boolean;
 }
 
 // —— 直播 / IPTV ——
