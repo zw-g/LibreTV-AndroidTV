@@ -10,9 +10,9 @@ watched on.
 
 - `shared-history-list` 观看历史 is the same on every device: one row per title, with the newest episode, line and position.
 - `shared-history-resume` Resume points are kept per title and episode, so another device resumes at the same spot on any line.
-- `shared-history-entry` OK on a search result starts at the shared episode (the TV's autoplay entry reads the shared history).
+- `shared-history-entry` OK on a search result starts at the shared episode (the TV's autoplay entry reads the shared history): the newest row of that title, unless the row's line is in another same-name result card with a different year (a real remake).
 - `shared-history-delete` Removing one row, and 清空, reach every device; a device that was offline does not bring them back.
-- `shared-history-first-sync` The first time a device syncs, its existing history is saved as a backup file on the server and merged (newest row per title, 100 rows at most).
+- `shared-history-first-sync` The first time a device syncs, it first saves everything it holds to `libretv-sync-before` in its own storage (never uploaded), then the server saves a snapshot of what it can share and merges it (newest row per title, 100 rows at most). The snapshot holds the rows on sites the device knows as normal sites, the per-title resume points they vouch for, ★ 收藏 and 最近看; it leaves out 18+ rows, rows on sites no longer in the list, rows without a site address, unvouched resume points and all per-line resume points. Rows the device cannot share are never removed by sharing.
 - `shared-history-live` Live TV ★ 收藏 and 最近看 are shared; the last channel and remembered lines stay per device.
 - `shared-history-adult` Nothing from the 18+ zone or from a `[18+]` site is shared.
 - `shared-history-offline` With the server unreachable, playback and local history work as before; changes upload when it is back.
@@ -45,8 +45,9 @@ Preconditions:
 ## Gotchas
 
 - Tabs of one browser share cookies and storage: two tabs are one device. Use two browser instances or two browser contexts.
-- A device syncs only after login, and only when `/api/status` says `"sharedHistory":true`; a page that was open before the server switched it on syncs after a reload.
+- A device syncs only after login, and only when `/api/status` says `"sharedHistory":true`; while it is off (or the check fails) a page asks again when it comes to the front, when the network comes back, and every 5 minutes in front.
 - Pulls run every 15 s and only while the page is visible; a page in the background pulls when it comes back to the front.
 - With the server unreachable, a device retries after 15 s, 30 s, 60 s, then every 2 minutes (a request with no answer is dropped after 20 s), so after a server restart a change can take up to about 2 minutes to arrive; bringing the page to the front, or the network coming back, tries at once.
-- Each device's first sync writes a file to `data/shared-history/snapshots/`. Deleting `store.json` does not clear history: every device seeds it again from its own data (and writes another snapshot).
+- Each device's first sync writes a file to `data/shared-history/snapshots/`. Deleting `store.json` does not clear history: every device seeds it again from its own data (and writes another snapshot), and entries deleted earlier can come back from a device that still holds them. Putting back an older copy of `data/shared-history/` (server stopped) makes the devices that saw more seed again instead of dropping their newer rows.
+- The device's own copy is `localStorage['libretv-sync-before']`, written once before the first sync changes anything; reading it on a TV is in INSTALL.md.
 - 18+ checks: count rows and compare totals; never print titles or open covers, and hide images before screenshots.

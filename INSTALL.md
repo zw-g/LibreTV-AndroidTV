@@ -220,20 +220,68 @@ channel, remembered live lines and quality preference. Nothing watched in the 18
 `[18+]` site, is shared: it stays on that device.
 
 - **On by default.** To turn it off, add `SHARED_HISTORY=0` to `.env` and restart the server; devices then keep
-  their own history as before. When it is turned back on, each device merges its local history again.
-- **First sync.** Before a device first applies anything from the server, it uploads its existing local history,
-  which the server saves as one JSON file per device in `data/shared-history/snapshots/`. Nothing deletes these
-  files: they are the backup of each TV's old history. Then every device's history is merged: one row per
-  title, the newest wins, 100 rows at most.
-- **Where the data is.** `data/shared-history/store.json` is the shared copy, written atomically (temporary file,
-  then rename). To back up, copy the `data/shared-history/` folder, also while the server runs.
+  their own history as before. When it is turned back on, each device merges its local history again. A page that
+  is open while sharing is off asks the server again when it comes to the front, when the network comes back, and
+  every 5 minutes while in front, and starts sharing without a reload.
+- **First sync.** The first time a device syncs, it merges its own data into the shared copy: one row per title,
+  the newest wins, 100 rows at most. Rows a device cannot share stay on that device and are never removed or
+  overwritten by sharing: rows on an `[18+]` site, rows on a site no longer in the source list, and old rows saved
+  without a site address. Per-line resume points (the player's record for one line) are never uploaded and the
+  first sync does not touch them.
+- **The server's snapshot of each device.** Before merging, the server saves one JSON file per device in
+  `data/shared-history/snapshots/`; nothing deletes these files. A snapshot holds exactly: every history row on a
+  site this device knows as a normal site (all rows of a title, not only the newest), the per-title resume points
+  that such a row vouches for, live ★ 收藏 and 最近看, and two counts (rows left out, resume points kept on the
+  device). It leaves out everything in the list above (18+, unknown sites, rows without a site address), resume
+  points no history row vouches for (they could be from the 18+ zone; they stay on the device), and all per-line
+  resume points (they are keyed by the site's position in the list, which changes when sources.txt is edited, so
+  they cannot be checked for 18+).
+- **The device's own copy.** Before the first sync changes anything, the device also saves everything it held to
+  one key in its own storage, `libretv-sync-before`: all history rows, all per-line resume points
+  (`[key, position, duration, updatedAt]`), both per-title maps (`libretv-tv-progress`, and
+  `libretv-tv-progress-local` for 18+ and unattributed ones), and live ★ 收藏 and 最近看. It is written once (a later
+  re-merge does not replace it), never uploaded and never deleted by the app; clearing the app's data removes it.
+  It is about 310,000 characters for 100 rows, 300 per-title keys and 5000 per-line rows; if the whole copy does
+  not fit, the per-line resume points are left out of it (`progressLeftOut` says how many). To read it:
+  - In a computer browser: DevTools → Application → Local Storage → the server's address → `libretv-sync-before`,
+    or in the console `copy(localStorage.getItem('libretv-sync-before'))`.
+  - On a TV (adb connected, the LibreTV app in front):
+    `PID=$(adb shell pidof com.greylane.libretv | tr -d '\r'); adb forward tcp:9333 localabstract:webview_devtools_remote_$PID`,
+    then in Chrome on the computer open `chrome://inspect`, *Configure…*, add `127.0.0.1:9333`, *inspect* the
+    LibreTV page and run the same `copy(...)` in its console. `adb forward --remove tcp:9333` afterwards. Without
+    the page: `adb shell am force-stop com.greylane.libretv`, then
+    `adb exec-out 'run-as com.greylane.libretv tar -cf - app_webview 2>/dev/null' > tv-webview.tar`; the value is in
+    `app_webview/Default/Local Storage/leveldb/` (Chinese text is stored as UTF-16).
+- **Where the data is.** `data/shared-history/store.json` is the shared copy, flushed to disk and then renamed into
+  place. To back up, copy the `data/shared-history/` folder, also while the server runs.
+- **Restore a backup.** Stop the server, put the backed-up `data/shared-history/` folder in place, start the
+  server. Devices that synced after the backup was taken notice that the server is behind them and merge their own
+  data into it again (one more snapshot each); what was deleted after the backup was taken can come back from a
+  device that still holds it.
 - **Reset.** 观看历史 → 清空 on any one device clears history and resume points on every device (live favourites
-  stay). Deleting `store.json` clears nothing: each device merges its local history back on its next sync.
-- **Deletes stick.** A device that was off or offline while an entry was deleted or cleared does not bring it back.
-  Delete records are kept 180 days; a device that comes back after longer takes the server's list as it is.
+  stay; rows a device cannot share stay on it). Deleting `store.json` (with the server stopped) clears nothing:
+  every device merges its own data back on its next sync, so entries deleted earlier can come back from a device
+  that still holds them. A `store.json` that is not valid JSON is kept as `store.json.unreadable-<time>` and the
+  server starts a new one, with the same effect; one it cannot read for another reason (permissions, disk error)
+  is left alone and sync requests fail until it can be read.
+- **Deletes stick.** A device that was off or offline while an entry was deleted or cleared does not bring it back
+  (except after a reset or a restore, above). Delete records are kept 180 days; a device that comes back after
+  longer takes the server's list as it is.
 - **Server down.** The TV plays and records as before, and uploads its changes when the server is back.
 - **Traffic.** While playing, one small upload every 12 s plus one on pause, episode change and leaving the
   player; a small pull every 15 s while the app is in front, none while it is in the background.
+- **Rolling back to a build without shared history, and forward again.** Three things are not carried over.
+  (1) Per-title resume points that the first sync could not tie to a history row were moved to
+  `libretv-tv-progress-local`, which older builds do not read: on the old build those titles resume from the
+  per-line record (same line) or start over. (2) What is watched while rolled back stays on that device if its app
+  was restarted on the old build: the old build queues nothing and a device that already synced does not merge
+  again, so it reaches the other devices only when the title is played again on the new build, or after sharing is
+  switched off and on (`SHARED_HISTORY=0`, restart, open the app on each device, then remove the line, restart:
+  every device merges what it holds and writes a new snapshot). An app left open through the rollback and back
+  merges by itself. (3) After 180 days delete records are pruned; a device that merges again (after sharing was
+  off, a reset or a restore) then has its rows older than the newest pruned delete refused, and they leave its
+  list (they are in that merge's snapshot). These are not fixed in code: each would need the app to tell old-build
+  writes from its own (a marker on every row) or the server to keep every title's delete time for ever.
 
 ## Troubleshooting
 
