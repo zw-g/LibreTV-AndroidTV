@@ -20,6 +20,7 @@ import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
 import { useToast } from './toast';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { syncEnabled } from '@/lib/sync-queue';
+import { undoTickets } from '@/lib/undo-tickets';
 
 /**
  * 观看历史面板（IndexedDB 实时查询）。
@@ -50,15 +51,14 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   const [undo, setUndo] = useState<Undo | null>(null);
   /** 恢复之后把焦点放回这一条 */
   const [focusId, setFocusId] = useState<string | null>(null);
-  const undoSeq = useRef(0);
+  /** 删掉的每一条各有一张撤销票：提示条和列表里的「撤销」按到哪个都只恢复一次，连删几条时各自都能撤销 */
+  const tickets = useRef(undoTickets());
   const listRef = useRef<HTMLUListElement>(null);
 
   const restore = useCallback(
     (u: Undo) => {
-      // 提示条和列表里各有一个「撤销」：只恢复一次
-      if (undoSeq.current !== u.seq) return;
-      undoSeq.current += 1;
-      setUndo(null);
+      if (!tickets.current.redeem(u.seq)) return;
+      setUndo((cur) => (cur?.seq === u.seq ? null : cur));
       const item = u.item;
       void upsertHistory({
         sourceKey: item.sourceKey,
@@ -83,8 +83,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
 
   const onRemoved = useCallback(
     (item: HistoryEntry) => {
-      undoSeq.current += 1;
-      const u: Undo = { item, seq: undoSeq.current };
+      const u: Undo = { item, seq: tickets.current.issue() };
       setUndo(u);
       // 轻操作：给撤销窗口，恢复时写回原记录
       toast('已删除该记录', 'info', { duration: UNDO_MS, action: { label: '撤销', onClick: () => restore(u) } });
