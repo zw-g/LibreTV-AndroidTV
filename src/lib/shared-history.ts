@@ -27,6 +27,8 @@ export const FAV_CAP = 500;
 export const RECENT_CAP = 30;
 /** 删除记录（墓碑）保留多久 */
 export const TOMBSTONE_TTL_MS = 180 * 24 * 3600_000;
+/** 多久没出现的设备，忘掉它的 seq 记录 */
+export const DEVICE_TTL_MS = 365 * 24 * 3600_000;
 /** 片尾这么多秒内算看完（和电视进度表一致：看完的那集不留进度） */
 export const FINISHED_TAIL_S = 30;
 /**
@@ -123,6 +125,8 @@ export interface Store {
   p: Record<string, StoreRecord>;
   f: Record<string, StoreRecord>;
   r: Record<string, StoreRecord>;
+  /** 每台设备处理到的最大 seq：回执丢了重发的同一批改动只算一次（比如重发的「清空」不能再清一遍） */
+  devices?: Record<string, { seq: number; at: number }>;
 }
 
 export interface PullRecord {
@@ -450,6 +454,17 @@ function toPull(kind: 'h' | 'p', k: string, rec: StoreRecord): PullRecord {
   return out;
 }
 
+/** 观看记录 / 进度改动落在哪个键上（其他种类不用） */
+function recordKey(op: SyncOp): string | null {
+  if (op.kind === 'h') {
+    if (op.del) return cleanHistoryKey(op.k);
+    const v = cleanHistoryValue(op.v);
+    return v ? historyKey(v.title) : null;
+  }
+  if (op.kind === 'p') return splitProgressKey(op.k) ? op.k : null;
+  return null;
+}
+
 /** 一台设备的一次请求：先并首次同步的数据，再按 seq 顺序处理改动，最后执行上限 */
 export function applyBatch(
   store: Store,
@@ -472,7 +487,19 @@ export function applyBatch(
     .filter((o): o is SyncOp => !!o && typeof o === 'object' && typeof o.seq === 'number' && Number.isFinite(o.seq))
     .slice(0, MAX_OPS)
     .sort((a, b) => a.seq - b.seq);
+  const devices = (store.devices ??= {});
+  const seen = devices[device]?.seq ?? 0;
+  let maxSeq = seen;
   for (const op of ops) {
+    if (op.seq <= seen) {
+      // 处理过的（回执丢了又发了一遍）：不再执行，回给它这个键现在的样子
+      result.acks[op.seq] = true;
+      const key = recordKey(op);
+      const rec = key && (op.kind === 'h' || op.kind === 'p') ? store[op.kind][key] : undefined;
+      if (rec && key && (op.kind === 'h' || op.kind === 'p')) result.truth.push(toPull(op.kind, key, rec));
+      continue;
+    }
+    maxSeq = Math.max(maxSeq, op.seq);
     const { verdict, key } = applyOp(store, device, op, at(op.ts), now, isAdult);
     result.acks[op.seq] = verdict === 'ok';
     if (verdict === 'ok') result.changed = true;
@@ -480,6 +507,10 @@ export function applyBatch(
       const rec = store[op.kind][key];
       result.truth.push(rec ? toPull(op.kind, key, rec) : { kind: op.kind, k: key, rev: store.rev, ts: now, by: '', del: true });
     }
+  }
+  if (maxSeq > seen) {
+    devices[device] = { seq: maxSeq, at: now };
+    result.changed = true;
   }
   if (enforceCaps(store, now)) result.changed = true;
   return result;
@@ -534,6 +565,13 @@ export function prune(store: Store, now: number): boolean {
       store.prunedRev = Math.max(store.prunedRev, rec.rev);
       const delTs = rec.cap ? rec.delTs : rec.ts;
       if (delTs !== undefined) store.prunedTs = Math.max(store.prunedTs, delTs);
+      changed = true;
+    }
+  }
+  // 一年没出现过的设备：忘掉它处理到哪了（它再来就是一台新设备，seq 从头算也不会被当成重发）
+  for (const [id, d] of Object.entries(store.devices ?? {})) {
+    if (now - d.at > DEVICE_TTL_MS) {
+      delete store.devices![id];
       changed = true;
     }
   }

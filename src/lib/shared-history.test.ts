@@ -129,6 +129,20 @@ describe('server order: revisions decide, not device clocks', () => {
     send(s, 'A', [hOp('繁花', 0, T0 + 5_000, { playbackPosition: 50 })]);
     expect((s.h[historyKey('繁花')].v as HistoryValue).playbackPosition).toBe(50);
   });
+
+  it('applies a replayed batch only once (its answer was lost) and answers it with the current records', () => {
+    const s = emptyStore('e1');
+    send(s, 'A', [hOp('繁花', 0, T0)]);
+    const batch = [clearOp(1, T0 + 1000), hOp('狂飙', 1, T0 + 2000)];
+    send(s, 'A', batch, { now: T0 + 3000 });
+    send(s, 'B', [hOp('漫长的季节', s.rev, T0 + 4000)], { now: T0 + 4000 });
+    const rev = s.rev;
+    const replay = send(s, 'A', batch, { now: T0 + 5000 });
+    expect(s.rev).toBe(rev);
+    expect(alive(s, 'h').sort()).toEqual([historyKey('漫长的季节'), historyKey('狂飙')].sort());
+    expect(Object.values(replay.acks)).toEqual([true, true]);
+    expect(replay.truth.map((r) => r.k)).toEqual([historyKey('狂飙')]);
+  });
 });
 
 describe('deletes win over changes made without seeing them', () => {
