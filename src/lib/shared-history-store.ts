@@ -70,31 +70,44 @@ function load(): Store {
     // 不能另起一份：那样每台设备都会把本机数据重新导入一遍，在别处删掉的又回来了
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
   }
+  let stored: Store | null = null;
   if (text !== null) {
+    let bad: unknown = null;
     try {
       const raw = JSON.parse(text) as unknown;
-      if (isStore(raw)) {
-        const mark = readMark();
-        if (mark && mark.epoch === raw.epoch && raw.rev < mark.rev) {
-          // 从备份放回来的（修订号比以前到过的小）：换一个数据身份。每台设备下次连上都用本机数据重新做一次首次同步，
-          // 不管它当时看到哪儿——别的设备可能已经把修订号推过它了，按修订号增量拉会漏掉中间的改动
-          raw.epoch = crypto.randomUUID();
-          console.warn('[LibreTV] 共享观看历史是从备份放回来的：换了数据身份，各设备会用本机数据重新做一次首次同步');
-          save(raw);
-        }
-        R.store = raw;
-        return raw;
-      }
-      throw new Error('格式不对');
+      if (isStore(raw)) stored = raw;
+      else bad = new Error('格式不对');
     } catch (err) {
-      // 文件坏了（不是 JSON、形状不对）：原文件留着备查，从空的开始（各设备会用本机数据重新做一次首次同步，记录不丢）
+      bad = err;
+    }
+    if (bad !== null) {
+      // 文件坏了（不是 JSON、形状不对）：原文件挪开留着备查，从空的开始（各设备会用本机数据重新做一次首次同步，记录不丢）。
+      // 挪不开（目录写不了）：这次请求失败，文件原样留着，下次请求再试——不能拿一份空的在内存里用，之后一写就盖掉它
       try {
         fs.renameSync(STORE_FILE, `${STORE_FILE}.unreadable-${Date.now()}`);
-      } catch {
-        /* 没有文件可挪 */
+      } catch (err) {
+        /* 文件刚好没了：没东西要留 */
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+          throw new Error(`共享观看历史文件读不懂（${why(bad)}），也挪不开（${why(err)}）：这次请求失败，文件原样留着`);
+        }
       }
-      console.warn('[LibreTV] 共享观看历史文件损坏，已另存原文件并重新开始：', err instanceof Error ? err.message : err);
+      console.warn('[LibreTV] 共享观看历史文件损坏，已另存原文件并重新开始：', bad instanceof Error ? bad.message : bad);
     }
+  }
+  if (stored) {
+    const mark = readMark();
+    if (mark && mark.epoch === stored.epoch && stored.rev < mark.rev) {
+      // 从备份放回来的（修订号比以前到过的小）：换一个数据身份。每台设备下次连上都用本机数据重新做一次首次同步，
+      // 不管它当时看到哪儿——别的设备可能已经把修订号推过它了，按修订号增量拉会漏掉中间的改动。
+      // 先存盘再用：存不下（磁盘满、只读、没权限）就让这次请求失败，放回来的文件原样留着，下次请求再试
+      const renewed: Store = { ...stored, epoch: crypto.randomUUID() };
+      save(renewed);
+      console.warn('[LibreTV] 共享观看历史是从备份放回来的：换了数据身份，各设备会用本机数据重新做一次首次同步');
+      stored = renewed;
+    }
+    R.store = stored;
+    return stored;
   }
   R.store = emptyStore(crypto.randomUUID());
   return R.store;
