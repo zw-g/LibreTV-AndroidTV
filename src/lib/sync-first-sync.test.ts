@@ -490,3 +490,64 @@ describe('the server data put back from an older backup (S1)', () => {
     expect(srv.snapshots()).toHaveLength(2);
   });
 });
+
+describe('a pull applied while the device changes its title progress and favourites (N12)', () => {
+  it('keeps the change the device made during the apply', async () => {
+    const g = browserGlobals();
+    const now = Date.now();
+    const srv = await inProcessServer(dir, SOURCES);
+    const db = fakeDb();
+    fake.db = db;
+    db.history.m.set('env_0_1', row('env_0_1', '繁花', URL_N1, 1, now - HOUR));
+    // the server becomes unreachable right after this device's pull below (so nothing can come back by another round trip)
+    let down = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (down) throw new TypeError('Failed to fetch');
+        return srv.fetchImpl(url, init);
+      })
+    );
+    const engine = await import('./sync-engine');
+    engine.startSync(envSourcesOf(SOURCES));
+    await settle();
+    expect(JSON.parse(localStorage.getItem('libretv-sync') || '{}').seeded).toBe(true);
+    // another device moves 繁花 on: its row and its resume point
+    const b0 = await srv.post({ device: 'tvBdevice01', since: 0, now, seed: { h: [], p: [], f: [], r: [] } });
+    await srv.post({
+      device: 'tvBdevice01',
+      epoch: b0.json.epoch,
+      since: b0.json.rev,
+      now,
+      ops: [
+        { kind: 'h', k: '繁花', v: hv('繁花', URL_N2, 1), ts: Date.now(), base: b0.json.rev, seq: 1 },
+        { kind: 'p', k: '繁花#1', v: [900, 2400], u: URL_N2, ts: Date.now(), base: b0.json.rev, seq: 2 },
+      ],
+    });
+    // while this device writes that pull into IndexedDB, its player writes a resume point and the viewer adds a favourite
+    const tp = await import('./title-progress');
+    const q = await import('./sync-queue');
+    const realBulkPut = db.history.bulkPut;
+    let injected = false;
+    db.history.bulkPut = async (rows) => {
+      if (!injected) {
+        injected = true;
+        down = true;
+        tp.writeTitleProgress('狂飙', 2, 300, 2400, { adult: false, sourceUrl: URL_N2 });
+        localStorage.setItem('libretv-tv-live-fav', JSON.stringify(['zh:cctv-1']));
+        q.noteLiveFav('zh:cctv-1', true);
+      }
+      return realBulkPut(rows);
+    };
+    g.setHidden(true);
+    g.setHidden(false);
+    await settle();
+    db.history.bulkPut = realBulkPut;
+    engine.stopSync();
+    expect(injected).toBe(true);
+    const shared = JSON.parse(localStorage.getItem('libretv-tv-progress') || '{}');
+    expect(Object.keys(shared).sort()).toEqual(['狂飙#2', '繁花#1'].sort());
+    expect(shared['繁花#1'].slice(0, 2)).toEqual([900, 2400]);
+    expect(JSON.parse(localStorage.getItem('libretv-tv-live-fav') || '[]')).toEqual(['zh:cctv-1']);
+  });
+});

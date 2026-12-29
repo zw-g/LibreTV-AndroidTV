@@ -185,14 +185,10 @@ async function call<T>(method: 'GET' | 'POST', body?: unknown, query = '', keepa
 
 async function applyRemote(remote: Pull, truth?: PullRecord[]): Promise<void> {
   const s = syncState();
-  const plan = await db.transaction('rw', db.history, db.progress, async () => {
-    const local: LocalData = {
-      rows: (await db.history.toArray()) as HistoryRow[],
-      titleMap: readProgressMap(SHARED_PROGRESS_KEY),
-      fav: readStrings(LIVE_FAV_KEY),
-      recent: readStrings(LIVE_RECENT_KEY),
-    };
-    const p = planApply(local, remote, { me: s.device, pending: pendingOps(), remapKey, classify: classifySource, truth });
+  const opts = () => ({ me: s.device, pending: pendingOps(), remapKey, classify: classifySource, truth });
+  const rowsPlan = await db.transaction('rw', db.history, db.progress, async () => {
+    const local: LocalData = { rows: (await db.history.toArray()) as HistoryRow[], titleMap: {}, fav: [], recent: [] };
+    const p = planApply(local, remote, opts());
     if (p.rowsDelete.length > 0) await db.history.bulkDelete(p.rowsDelete);
     if (p.rowsPut.length > 0) await db.history.bulkPut(p.rowsPut);
     if (p.progressOf.length > 0) {
@@ -203,12 +199,19 @@ async function applyRemote(remote: Pull, truth?: PullRecord[]): Promise<void> {
     }
     return p;
   });
-  if (plan.changed.p) writeProgressMap(SHARED_PROGRESS_KEY, plan.titleMap);
-  if (plan.changed.f) writeJson(LIVE_FAV_KEY, plan.fav);
-  if (plan.changed.r) writeJson(LIVE_RECENT_KEY, plan.recent);
+  // 进度表、收藏、最近看在 localStorage 里：上面等 IndexedDB 的时候本机可能又改了（播放器记了进度、点了收藏），
+  // 所以到这里才读、算、写，中间不再等任何东西
+  const lists = planApply(
+    { rows: [], titleMap: readProgressMap(SHARED_PROGRESS_KEY), fav: readStrings(LIVE_FAV_KEY), recent: readStrings(LIVE_RECENT_KEY) },
+    remote,
+    opts()
+  );
+  if (lists.changed.p) writeProgressMap(SHARED_PROGRESS_KEY, lists.titleMap);
+  if (lists.changed.f) writeJson(LIVE_FAV_KEY, lists.fav);
+  if (lists.changed.r) writeJson(LIVE_RECENT_KEY, lists.recent);
   setSyncPosition({ rev: remote.rev, epoch: remote.epoch });
   E.lastPull = Date.now();
-  const { changed } = plan;
+  const changed = { h: rowsPlan.changed.h, p: lists.changed.p, f: lists.changed.f, r: lists.changed.r };
   if (changed.h || changed.p || changed.f || changed.r) window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: changed }));
 }
 
