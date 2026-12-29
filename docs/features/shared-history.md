@@ -47,5 +47,6 @@ Preconditions:
 - Tabs of one browser share cookies and storage: two tabs are one device. Use two browser instances or two browser contexts.
 - A device syncs only after login, and only when `/api/status` says `"sharedHistory":true`; a page that was open before the server switched it on syncs after a reload.
 - Pulls run every 15 s and only while the page is visible; a page in the background pulls when it comes back to the front.
+- With the server unreachable, a device retries after 15 s, 30 s, 60 s, then every 2 minutes (a request with no answer is dropped after 20 s), so after a server restart a change can take up to about 2 minutes to arrive; bringing the page to the front, or the network coming back, tries at once.
 - Each device's first sync writes a file to `data/shared-history/snapshots/`. Deleting `store.json` does not clear history: every device seeds it again from its own data (and writes another snapshot).
 - 18+ checks: count rows and compare totals; never print titles or open covers, and hide images before screenshots.
