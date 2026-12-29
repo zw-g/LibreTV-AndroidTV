@@ -1,0 +1,250 @@
+import { historyKey, pendingId, type HistoryValue, type SourceClass, type SyncOp } from './shared-history';
+
+/**
+ * 共享观看历史：本机改动队列（共享规则见 lib/shared-history.ts，网络部分见 lib/sync-engine.ts）。
+ *
+ * 写观看记录 / 续播进度 / 直播收藏和最近看的地方调 note*()：同一个键只留最新的一条，
+ * 带着「做这个改动时本机已经看到的服务端修订号」；同步引擎把它们发出去。
+ * 队列和设备标识存在 localStorage（libretv-sync），App 重启、断网都不丢。
+ * 服务端关了共享（SHARED_HISTORY=0）：什么都不记，和以前一样。
+ * 本模块不引用 db / store（db.ts 引用它），18+ 的判断由同步引擎注册进来（classifier）。
+ */
+
+export const SYNC_STATE_KEY = 'libretv-sync';
+/** 同步引擎把服务端的改动写进本机后发出的事件（detail：哪几类变了），页面据此刷新 */
+export const SYNC_EVENT = 'libretv:shared-history';
+
+/** 队列写盘最多这么久一次（播放中每秒几次进度，不用每次都写） */
+const SAVE_THROTTLE_MS = 2000;
+const DEVICE_RE = /^[A-Za-z0-9_-]{6,64}$/;
+
+export interface SyncState {
+  /** 本机标识（随机，只用来区分设备、给备份文件起名） */
+  device: string;
+  /** 服务端数据的身份（服务端数据重置后会变） */
+  epoch?: string;
+  /** 本机已经应用到的服务端修订号 */
+  rev: number;
+  /** 做过首次同步（本机原有数据已经上传备份并合并） */
+  seeded: boolean;
+  /** 本机改动序号（只增不减；服务端据此认出重发的改动） */
+  seq: number;
+  ops: SyncOp[];
+}
+
+/** 观看记录的一行（db.ts 的 HistoryEntry 也是这个形状） */
+export interface HistoryLike extends HistoryValue {
+  timestamp: number;
+}
+
+const Q: {
+  state: SyncState | null;
+  ops: Map<string, SyncOp>;
+  /** null：还不知道服务端开没开（照样先记着） */
+  enabled: boolean | null;
+  classify: ((sourceKey: string, sourceUrl?: string) => SourceClass) | null;
+  listener: ((urgent: boolean) => void) | null;
+  savedAt: number;
+  saveTimer: ReturnType<typeof setTimeout> | null;
+} = { state: null, ops: new Map(), enabled: null, classify: null, listener: null, savedAt: 0, saveTimer: null };
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function newDeviceId(): string {
+  const bytes = new Uint8Array(12);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 16);
+}
+
+function validOp(o: unknown): o is SyncOp {
+  if (!o || typeof o !== 'object') return false;
+  const op = o as SyncOp;
+  return typeof op.kind === 'string' && typeof op.k === 'string' && typeof op.seq === 'number' && typeof op.base === 'number';
+}
+
+export function syncState(): SyncState {
+  if (Q.state) return Q.state;
+  let s: Partial<SyncState> = {};
+  try {
+    s = JSON.parse(storage()?.getItem(SYNC_STATE_KEY) || '{}') as Partial<SyncState>;
+  } catch {
+    s = {};
+  }
+  const state: SyncState = {
+    device: typeof s.device === 'string' && DEVICE_RE.test(s.device) ? s.device : newDeviceId(),
+    epoch: typeof s.epoch === 'string' ? s.epoch : undefined,
+    rev: typeof s.rev === 'number' && Number.isFinite(s.rev) ? s.rev : 0,
+    seeded: s.seeded === true,
+    seq: typeof s.seq === 'number' && Number.isFinite(s.seq) ? s.seq : 0,
+    ops: [],
+  };
+  Q.state = state;
+  Q.ops = new Map((Array.isArray(s.ops) ? s.ops.filter(validOp) : []).map((o) => [pendingId(o.kind, o.k), o] as const));
+  if (typeof s.device !== 'string') saveSyncState(true);
+  return state;
+}
+
+/** 写进 localStorage；force=false 时最多 SAVE_THROTTLE_MS 一次（多出来的合并到稍后一次） */
+export function saveSyncState(force = false): void {
+  const s = syncState();
+  const now = Date.now();
+  if (!force && now - Q.savedAt < SAVE_THROTTLE_MS) {
+    Q.saveTimer ??= setTimeout(() => {
+      Q.saveTimer = null;
+      saveSyncState(true);
+    }, SAVE_THROTTLE_MS - (now - Q.savedAt));
+    return;
+  }
+  if (Q.saveTimer) {
+    clearTimeout(Q.saveTimer);
+    Q.saveTimer = null;
+  }
+  Q.savedAt = now;
+  s.ops = [...Q.ops.values()].sort((a, b) => a.seq - b.seq);
+  try {
+    storage()?.setItem(SYNC_STATE_KEY, JSON.stringify(s));
+  } catch {
+    /* 存不下也不影响播放 */
+  }
+}
+
+/** 记住同步到哪了（修订号 / 数据身份 / 首次同步做没做） */
+export function setSyncPosition(p: Partial<Pick<SyncState, 'rev' | 'epoch' | 'seeded'>>): void {
+  const s = syncState();
+  if (p.rev !== undefined) s.rev = p.rev;
+  if ('epoch' in p) s.epoch = p.epoch;
+  if (p.seeded !== undefined) s.seeded = p.seeded;
+  saveSyncState(true);
+}
+
+/**
+ * 服务端开没开共享。关着：清空队列、忘掉同步进度（以后再打开时重新做首次同步），之后什么都不记。
+ */
+export function setSyncEnabled(on: boolean): void {
+  const was = Q.enabled;
+  Q.enabled = on;
+  if (on || was === false) return;
+  const s = syncState();
+  const hadState = Q.ops.size > 0 || s.seeded || s.rev > 0;
+  Q.ops.clear();
+  s.seeded = false;
+  s.rev = 0;
+  s.epoch = undefined;
+  if (hadState) saveSyncState(true);
+}
+
+export const syncEnabled = (): boolean | null => Q.enabled;
+
+export function setSyncClassifier(fn: ((sourceKey: string, sourceUrl?: string) => SourceClass) | null): void {
+  Q.classify = fn;
+}
+
+export function setSyncListener(fn: ((urgent: boolean) => void) | null): void {
+  Q.listener = fn;
+}
+
+function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' | 'u' | 'ts'>>, urgent: boolean): void {
+  if (Q.enabled === false || !storage()) return;
+  const s = syncState();
+  if (op.kind === 'c') {
+    // 清空盖过之前攒下的观看记录 / 进度改动
+    for (const id of [...Q.ops.keys()]) if (id.startsWith('h:') || id.startsWith('p:')) Q.ops.delete(id);
+  }
+  s.seq += 1;
+  const full: SyncOp = { kind: op.kind, k: op.k, ts: op.ts ?? Date.now(), base: s.rev, seq: s.seq };
+  if (op.del) full.del = true;
+  if (op.v) full.v = op.v;
+  if (op.u) full.u = op.u;
+  Q.ops.set(pendingId(op.kind, op.k), full);
+  saveSyncState(urgent);
+  Q.listener?.(urgent);
+}
+
+function toValue(row: HistoryLike): HistoryValue {
+  const v: HistoryValue = {
+    title: row.title,
+    sourceKey: row.sourceKey,
+    vodId: row.vodId,
+    episodeIndex: row.episodeIndex,
+    totalEpisodes: row.totalEpisodes,
+    playbackPosition: row.playbackPosition,
+    duration: row.duration,
+  };
+  if (row.sourceUrl) v.sourceUrl = row.sourceUrl;
+  if (row.pic) v.pic = row.pic;
+  return v;
+}
+
+/** 观看记录写入 / 更新（18+ 源、本机认不出的源：只留在本机） */
+export function noteHistory(row: HistoryLike, urgent = false): void {
+  const k = historyKey(row.title);
+  if (!k) return;
+  if (Q.classify && Q.classify(row.sourceKey, row.sourceUrl) !== 'shared') return;
+  note({ kind: 'h', k, v: toValue(row), ts: row.timestamp }, urgent);
+}
+
+/** 删掉一部片的观看记录 */
+export function noteHistoryDelete(title: string): void {
+  const k = historyKey(title);
+  if (k) note({ kind: 'h', k, del: true }, true);
+}
+
+/** 清空观看记录（连同续播进度） */
+export function noteHistoryClear(): void {
+  note({ kind: 'c', k: '' }, true);
+}
+
+/** 共享进度表的一条（键 `<规范化片名>#<集>`）；sourceUrl：在播线路的源地址，服务端再挡一次 18+ */
+export function noteTitleProgress(key: string, position: number, duration: number, sourceUrl?: string): void {
+  note({ kind: 'p', k: key, v: [Math.floor(position), Math.floor(duration)], u: sourceUrl }, false);
+}
+
+export function noteTitleProgressDelete(key: string): void {
+  note({ kind: 'p', k: key, del: true }, false);
+}
+
+/** 直播收藏 / 取消收藏 */
+export function noteLiveFav(id: string, on: boolean): void {
+  note({ kind: 'f', k: id, del: on ? undefined : true }, true);
+}
+
+/** 直播最近看（看了这个台） */
+export function noteLiveRecent(id: string): void {
+  note({ kind: 'r', k: id }, false);
+}
+
+/** 暂停、换集、离开播放页时：有攒着的改动就马上发（不等 12 秒的节流） */
+export function requestSyncFlush(): void {
+  if (Q.ops.size > 0) Q.listener?.(true);
+}
+
+export function pendingOps(): ReadonlyMap<string, SyncOp> {
+  syncState();
+  return Q.ops;
+}
+
+/** 收到回执：发出去的那条还是最新的才从队列里拿掉（发送途中又改了的留着下次发） */
+export function ackOps(sent: readonly SyncOp[], acks: Record<number, boolean> | undefined): void {
+  for (const o of sent) {
+    const id = pendingId(o.kind, o.k);
+    if (acks && acks[o.seq] !== undefined && Q.ops.get(id)?.seq === o.seq) Q.ops.delete(id);
+  }
+  saveSyncState(true);
+}
+
+export function dropOps(pred: (op: SyncOp) => boolean): void {
+  let n = 0;
+  for (const [id, op] of [...Q.ops]) {
+    if (!pred(op)) continue;
+    Q.ops.delete(id);
+    n += 1;
+  }
+  if (n > 0) saveSyncState(true);
+}
