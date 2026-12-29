@@ -22,6 +22,7 @@ import {
   ackOps,
   dropOps,
   pendingOps,
+  rowMayLeave,
   saveSyncState,
   setSyncClassifier,
   setSyncEnabled,
@@ -343,12 +344,25 @@ async function firstSync(): Promise<void> {
 
 // —— 推送 / 拉取 ——
 
-/** 要发的改动（按顺序）；18+、认不出来源的观看记录在这里再拦一次 */
+/** 发出去的样子：只在本机用的 row 去掉 */
+function wire(op: SyncOp): SyncOp {
+  if (!op.row) return op;
+  const o = { ...op };
+  delete o.row;
+  return o;
+}
+
+/** 要发的改动（按顺序）；18+ 源上的、认不出来源又没上过服务端的观看记录在这里再拦一次 */
 function outgoing(): SyncOp[] {
   const out: SyncOp[] = [];
   const drop = new Set<SyncOp>();
   for (const op of [...pendingOps().values()].sort((a, b) => a.seq - b.seq)) {
-    if (op.kind === 'h' && op.v && !Array.isArray(op.v) && classifySource(op.v.sourceKey, op.v.sourceUrl) !== 'shared') {
+    if (op.kind === 'h' && op.v && !Array.isArray(op.v) && !rowMayLeave(classifySource(op.v.sourceKey, op.v.sourceUrl), op.row?.synced)) {
+      drop.add(op);
+      continue;
+    }
+    // ✕ 在还不知道哪些源是 18+ 时记下的：删的是这台留着的那一行（源不是普通源），只删这台的
+    if (op.kind === 'h' && op.del && op.row?.u !== undefined && classifySource('', op.row.u) !== 'shared') {
       drop.add(op);
       continue;
     }
@@ -356,7 +370,7 @@ function outgoing(): SyncOp[] {
       drop.add(op);
       continue;
     }
-    out.push(op);
+    out.push(wire(op));
   }
   if (drop.size > 0) dropOps((o) => drop.has(o));
   return out;

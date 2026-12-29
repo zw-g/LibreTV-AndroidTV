@@ -79,6 +79,11 @@ export interface SyncOp {
   base: number;
   /** 设备本地序号：回执用 */
   seq: number;
+  /**
+   * 只在本机，发之前去掉：做这条观看记录改动的那一行——它的源地址（u）、那时它的内容上没上过服务端（synced）。
+   * 同步引擎发之前按它再判断一次（记下改动时可能还不知道哪些源是 18+）
+   */
+  row?: { u?: string; synced?: boolean };
 }
 
 export interface SeedItem {

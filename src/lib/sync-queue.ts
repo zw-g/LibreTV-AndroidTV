@@ -166,7 +166,7 @@ export function setSyncListener(fn: ((urgent: boolean) => void) | null): void {
 }
 
 /** 记一条改动；记下了返回 true（服务端关了共享、没有 localStorage 时什么都不记） */
-function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' | 'u' | 'ts'>>, urgent: boolean): boolean {
+function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' | 'u' | 'ts' | 'row'>>, urgent: boolean): boolean {
   if (Q.enabled === false || !storage()) return false;
   const s = syncState();
   if (op.kind === 'c') {
@@ -178,6 +178,7 @@ function note(op: Pick<SyncOp, 'kind' | 'k'> & Partial<Pick<SyncOp, 'del' | 'v' 
   if (op.del) full.del = true;
   if (op.v) full.v = op.v;
   if (op.u) full.u = op.u;
+  if (op.row) full.row = op.row;
   Q.ops.set(pendingId(op.kind, op.k), full);
   if (op.kind === 'r') {
     // 最近看只留 30 个：攒着的「看了哪个台」也只留最新的 30 条（连不上服务器时一直换台，队列不跟着涨）
@@ -205,21 +206,41 @@ function toValue(row: HistoryLike): HistoryValue {
 }
 
 /**
- * 观看记录写入 / 更新（18+ 源、本机认不出的源：只留在本机）。
- * 返回 true：这条改动进了队列，而且这台设备认得它能共享——它的内容要上服务端了（db.ts 给这一行标上 synced）。
+ * 这一行的改动能不能从这台设备发出去：普通源上的；或者内容上过服务端（synced）、这台只是不认得它的源的
+ * （别的设备在别处的源上看的，同步写进来的）。18+ 源上的、认不出来源又没上过服务端的（这台留着的）不发。
+ */
+export function rowMayLeave(c: SourceClass, synced: boolean | undefined): boolean {
+  return c === 'shared' || (c === 'unknown' && synced === true);
+}
+
+/**
+ * 观看记录写入 / 更新（18+ 源上的、本机认不出来源又没上过服务端的：只留在本机）。
+ * 返回 true：这条改动进了队列，而且这台设备知道它能发——它的内容要上服务端了（db.ts 给这一行标上 synced）。
  * 同步引擎还没起来（还不知道哪些源是 18+）时也先记着、发之前再判断，但不算数（返回 false）。
  */
 export function noteHistory(row: HistoryLike, urgent = false): boolean {
   const k = historyKey(row.title);
   if (!k) return false;
-  if (Q.classify && Q.classify(row.sourceKey, row.sourceUrl) !== 'shared') return false;
-  return note({ kind: 'h', k, v: toValue(row), ts: row.timestamp }, urgent) && !!Q.classify;
+  if (Q.classify && !rowMayLeave(Q.classify(row.sourceKey, row.sourceUrl), row.synced)) return false;
+  return note({ kind: 'h', k, v: toValue(row), ts: row.timestamp, row: row.synced ? { synced: true } : undefined }, urgent) && !!Q.classify;
 }
 
-/** 删掉一部片的观看记录 */
-export function noteHistoryDelete(title: string): void {
+/**
+ * 删掉一部片的观看记录（✕）。row：被删的那一行——它是这台留着的（没上过服务端、这台又不能共享：共享之前
+ * 本机就有的、源已经不在列表里的）就只删这台的，什么都不发；别的行照旧，这部片在各设备一起删。
+ */
+export function noteHistoryDelete(title: string, row?: HistoryLike): void {
   const k = historyKey(title);
-  if (k) note({ kind: 'h', k, del: true }, true);
+  if (!k) return;
+  if (row && row.synced !== true) {
+    if (Q.classify && Q.classify(row.sourceKey, row.sourceUrl) !== 'shared') return;
+    // 还不知道哪些源是 18+：带上源地址先记着，同步引擎发之前再判断
+    if (!Q.classify) {
+      note({ kind: 'h', k, del: true, row: { u: row.sourceUrl ?? '' } }, true);
+      return;
+    }
+  }
+  note({ kind: 'h', k, del: true }, true);
 }
 
 /** 清空观看记录（连同续播进度） */

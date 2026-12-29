@@ -71,6 +71,8 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
         playbackPosition: item.playbackPosition,
         duration: item.duration,
         timestamp: item.timestamp,
+        // 上过服务端的照样在各设备恢复；这台留着的只恢复这台的
+        synced: item.synced,
       }).then(() => {
         setFocusId(item.id);
         toast('已恢复', 'success');

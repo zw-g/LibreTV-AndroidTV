@@ -152,7 +152,8 @@ export async function updateHistoryProgress(
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {
   const id = `${sourceKey}_${vodId}`;
   const existing = await db.history.get(id);
-  if (existing) noteHistoryDelete(existing.title);
+  // 这台留着的记录（没上过服务端、这台又不能共享）只删这台的；别的这部片在各设备一起删（sync-queue.ts）
+  if (existing) noteHistoryDelete(existing.title, existing);
   await db.history.delete(id);
 }
 
