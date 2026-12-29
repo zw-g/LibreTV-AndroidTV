@@ -203,8 +203,11 @@ export interface ApplyPlan {
   titleMap: TitleProgressMap;
   fav: string[];
   recent: string[];
-  /** 别的设备清空了：本机按线路记的进度表也清掉（和本机点「清空」一样） */
-  clearDbProgress: boolean;
+  /**
+   * 别的设备清空了：这些（被清掉的共享记录的）id 下按线路记的进度也删掉（和本机点「清空」一样，
+   * 只是不碰本机不能共享的那些——18+ 专区的、认不出来源的）
+   */
+  progressOf: string[];
   changed: { h: boolean; p: boolean; f: boolean; r: boolean };
 }
 
@@ -660,24 +663,30 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 
 /**
  * 把服务端的改动落到本机（只算要做什么，不产生任何同步改动——所以两台设备不会互相删来删去）：
- * - 观看记录：远端的一条替换本机同名的所有记录（源 key 按源地址换成本机的）；删除按片名；
+ * - 观看记录：远端的一条替换本机同名的共享记录（源 key 按源地址换成本机的）；删除按片名；
+ * - 本机不能共享的记录（18+ 源的、本机认不出来源的——比如已经从片源文件里删掉的源）从来没上传过，
+ *   别的设备也看不到：同步从不删、从不覆盖它们（首次同步、增量、删除、清空、完整列表都一样）；
  * - 本机还没发出去的改动不被远端的旧值覆盖；别的设备的删除 / 清空照样生效（那些改动发上去也不会被收）；
- * - 完整列表：以它为准，本机同步过的条目不在里面的删掉；18+ / 认不出来源的本机记录和未发出的改动保留。
+ * - 完整列表：以它为准，本机同步过的条目不在里面的删掉；不能共享的本机记录和未发出的改动保留。
  */
 export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): ApplyPlan {
   const { me, pending, remapKey, classify } = opts;
   const isPending = (kind: Kind, k: string) => pending.has(pendingId(kind, k));
   const rows = new Map(local.rows.map((r) => [r.id, r] as const));
   let titleMap: TitleProgressMap = { ...local.titleMap };
-  let clearDbProgress = false;
+  const progressOf: string[] = [];
+  const canShare = (r: HistoryRow) => classify(r.sourceKey, r.sourceUrl) === 'shared';
 
   const deleteTitle = (k: string) => {
-    for (const r of [...rows.values()]) if (historyKey(r.title) === k) rows.delete(r.id);
+    for (const r of [...rows.values()]) if (historyKey(r.title) === k && canShare(r)) rows.delete(r.id);
   };
   const putRecord = (k: string, v: HistoryValue, ts: number) => {
     const sourceKey = remapKey(v.sourceKey, v.sourceUrl);
     const id = `${sourceKey}_${v.vodId}`;
     deleteTitle(k);
+    const mine = rows.get(id);
+    // 正好和本机一条不能共享的记录同一个 id：留本机的
+    if (mine && !canShare(mine)) return;
     rows.set(id, { ...v, sourceKey, id, timestamp: ts });
   };
 
@@ -704,9 +713,12 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     titleMap = next;
   } else {
     if (remote.clear && remote.clear.by !== me) {
-      rows.clear();
+      for (const r of [...rows.values()]) {
+        if (!canShare(r)) continue;
+        rows.delete(r.id);
+        progressOf.push(r.id);
+      }
       titleMap = {};
-      clearDbProgress = true;
     }
     for (const rec of [...(opts.truth ?? []), ...remote.records]) {
       if (rec.del) {
@@ -750,7 +762,7 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     titleMap,
     fav,
     recent,
-    clearDbProgress,
+    progressOf,
     changed: {
       h: rowsPut.length > 0 || rowsDelete.length > 0,
       p: !sameJson(local.titleMap, titleMap),

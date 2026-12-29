@@ -406,6 +406,26 @@ describe('applying the server on a device', () => {
     expect(plan.changed.h).toBe(true);
   });
 
+  it('never removes or overwrites a row this device cannot share: a newer row on a source it does not know, an 18+ row (full list, update, delete)', () => {
+    const s = emptyStore('e1');
+    send(s, 'A', [hOp('繁花', 0, T0 - DAY, { sourceKey: 'env_0', vodId: '11', episodeIndex: 3 })]);
+    const mine = [row('繁花', 'env_7', '303', T0, { episodeIndex: 12 }), row('繁花', 'env_9', '5', T0 - 1)];
+    const unknownOr18 = (key: string): SourceClass => (key === 'env_7' ? 'unknown' : key === 'env_9' ? 'adult' : 'shared');
+    const full = planApply(local({ rows: mine }), pull(s, 0, 'e1'), opts({ classify: unknownOr18 }));
+    expect(full.rowsDelete).toEqual([]);
+    expect(full.rowsPut.map((r) => r.id)).toEqual(['sub_x_3_11']);
+    send(s, 'A', [hOp('繁花', 1, T0 + MIN, { sourceKey: 'env_0', vodId: '11', episodeIndex: 4 })]);
+    const update = planApply(local({ rows: [...mine, full.rowsPut[0]] }), pull(s, 1, 'e1'), opts({ classify: unknownOr18 }));
+    expect(update.rowsDelete).toEqual([]);
+    expect(update.rowsPut.map((r) => `${r.id} ${r.episodeIndex}`)).toEqual(['sub_x_3_11 4']);
+    const del = planApply(local({ rows: [...mine, update.rowsPut[0]] }), { epoch: 'e1', rev: 9, full: false, records: [{ kind: 'h', k: '繁花', rev: 9, ts: T0 + 2 * MIN, by: 'A', del: true }] }, opts({ classify: unknownOr18 }));
+    expect(del.rowsDelete).toEqual(['sub_x_3_11']);
+    // a remote row that happens to land on the id of a row this device cannot share does not replace it
+    const clash = planApply(local({ rows: [row('狂飙', 'env_7', '303', T0)] }), { epoch: 'e1', rev: 10, full: false, records: [{ kind: 'h', k: '狂飙', rev: 10, ts: T0 + 3 * MIN, by: 'A', v: { title: '狂飙', sourceKey: 'env_7', vodId: '303', episodeIndex: 1, totalEpisodes: 39, playbackPosition: 5, duration: 2400 } }] }, opts({ classify: unknownOr18 }));
+    expect(clash.rowsDelete).toEqual([]);
+    expect(clash.rowsPut).toEqual([]);
+  });
+
   it('removes a title deleted elsewhere even with a local change pending, but not for a cap eviction, and skips its own deletes', () => {
     const rows = [row('繁花', 'env_0', '1', T0), row('狂飙', 'env_0', '2', T0), row('漫长的季节', 'env_0', '3', T0)];
     const pending = new Map<string, SyncOp>([
@@ -443,15 +463,15 @@ describe('applying the server on a device', () => {
     expect(plan.titleMap[progressKey('狂飙', 0)]).toEqual([60, 2400, T0 - MIN]);
   });
 
-  it('applies a clear from another device to rows, shared progress and the per-line table; ignores its own', () => {
+  it('applies a clear from another device to shared rows, shared progress and their per-line progress; rows it cannot share stay; ignores its own', () => {
     const l = local({ rows: [row('繁花', 'env_0', '1', T0), row('某成人片', 'env_9', '2', T0)], titleMap: { [progressKey('繁花', 0)]: [10, 2400, T0] } });
     const other = planApply(l, { epoch: 'e1', rev: 12, full: false, clear: { rev: 12, by: 'A' }, records: [] }, opts());
-    expect(other.rowsDelete.sort()).toEqual(['env_0_1', 'env_9_2']);
+    expect(other.rowsDelete).toEqual(['env_0_1']);
     expect(other.titleMap).toEqual({});
-    expect(other.clearDbProgress).toBe(true);
+    expect(other.progressOf).toEqual(['env_0_1']);
     const own = planApply(l, { epoch: 'e1', rev: 12, full: false, clear: { rev: 12, by: 'B' }, records: [] }, opts());
     expect(own.rowsDelete).toEqual([]);
-    expect(own.clearDbProgress).toBe(false);
+    expect(own.progressOf).toEqual([]);
   });
 
   it('takes a full list as the truth: synced entries missing on the server go, local-only rows and pending changes stay', () => {

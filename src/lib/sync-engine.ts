@@ -200,7 +200,12 @@ async function applyRemote(remote: Pull, truth?: PullRecord[]): Promise<void> {
     const p = planApply(local, remote, { me: s.device, pending: pendingOps(), remapKey, classify: classifySource, truth });
     if (p.rowsDelete.length > 0) await db.history.bulkDelete(p.rowsDelete);
     if (p.rowsPut.length > 0) await db.history.bulkPut(p.rowsPut);
-    if (p.clearDbProgress) await db.progress.clear();
+    if (p.progressOf.length > 0) {
+      // 别的设备清空了：被清掉的那些记录按线路记的进度也删（键 `${记录 id}_${集}`）；别的（18+ 专区的、认不出来源的）不动
+      const prefixes = p.progressOf.map((id) => `${id}_`);
+      const keys = (await db.progress.toArray()).map((e) => e.key).filter((k) => prefixes.some((px) => k.startsWith(px)));
+      if (keys.length > 0) await db.progress.bulkDelete(keys);
+    }
     return p;
   });
   if (plan.changed.p) writeProgressMap(SHARED_PROGRESS_KEY, plan.titleMap);
