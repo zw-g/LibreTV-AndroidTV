@@ -1,0 +1,51 @@
+# Shared watch history
+
+Every TV and browser logged into the same LibreTV server sees one watch history. Play episode 2 of a series on
+one TV, and within about 30 seconds the other TV's 观看历史 lists the title at 第 2 集; OK there resumes episode 2
+where the first TV stopped, even when that TV picks another line. Removing an entry or 清空 on one device removes
+it everywhere, live TV ★ 收藏 and 最近看 follow too, and nothing watched in the 18+ zone leaves the device it was
+watched on.
+
+## Sub-features
+
+- `shared-history-list` 观看历史 is the same on every device: one row per title, with the newest episode, line and position.
+- `shared-history-resume` Resume points are kept per title and episode, so another device resumes at the same spot on any line.
+- `shared-history-entry` OK on a search result starts at the shared episode (the TV's autoplay entry reads the shared history).
+- `shared-history-delete` Removing one row, and 清空, reach every device; a device that was offline does not bring them back.
+- `shared-history-first-sync` The first time a device syncs, its existing history is saved as a backup file on the server and merged (newest row per title, 100 rows at most).
+- `shared-history-live` Live TV ★ 收藏 and 最近看 are shared; the last channel and remembered lines stay per device.
+- `shared-history-adult` Nothing from the 18+ zone or from a `[18+]` site is shared.
+- `shared-history-offline` With the server unreachable, playback and local history work as before; changes upload when it is back.
+- `shared-history-off` `SHARED_HISTORY=0` on the server turns it off; devices keep their own history as before.
+
+## How to get to it (user POV)
+
+- TV: the clock button (观看历史) in the header of the home page; OK on a row plays it from the shared position.
+- TV: OK on a search result for a title in the history starts at its episode and position.
+- TV live page: OK opens the channel list; the ★ 收藏 and 最近看 groups.
+- Computer browser: the clock button (观看历史) in the header.
+- Server: `data/shared-history/store.json` (the shared copy) and `data/shared-history/snapshots/` (first-sync backups); `SHARED_HISTORY` in `.env`.
+
+## Driving it with two browser profiles and curl
+
+Preconditions:
+
+- A test server from this branch on a spare port with its own `data/` (`.env`: `PORT=8099`, `PASSWORD=<digits>`), started with `./start.sh`.
+- Two devices: two headless Chrome instances, each with its own `--user-data-dir` and `--remote-debugging-port`. For TV pages, give each page the TV app's user agent suffix ` LibreTV-TV/1.0` and inject the app's `assets/tv.css` and `assets/tv.js` (from the TV APK) after each load.
+- A recent series that plays from your network; old titles can fail on every line.
+
+- **Log in on both.** Each device logs in once (password page, or `POST /api/auth` with `{"password":"<digits>"}`). `GET /api/status` shows `"sharedHistory":true`.
+- **Watch on device A.** Search the series, OK on the result, ↓ and pick episode 2, seek to about 3:00, OK to pause. The pause uploads at once.
+- **See it on device B.** Open 观看历史 on B (wait up to 30 s, or bring B's page to the front). The row shows the title, 第 2/N 集 and about 03:00.
+- **Resume on B.** OK on the row: episode 2 plays from about 3:00.
+- **Remove and clear.** On A, ✕ on the row in 观看历史: it disappears from B within 15 s. 清空 on B empties A.
+- **Confirm from the server.** `curl -s -c jar -H 'content-type: application/json' -d '{"password":"<digits>"}' http://127.0.0.1:8099/api/auth`, then `curl -s -b jar 'http://127.0.0.1:8099/api/sync?since=0'`: `records` lists the live rows (`"kind":"h"` history, `"kind":"p"` resume points), `fav` and `recent` the live lists. Without the cookie it answers 401.
+- **Proof.** Screenshot B's 观看历史 and keep a copy of `data/shared-history/store.json`.
+
+## Gotchas
+
+- Tabs of one browser share cookies and storage: two tabs are one device. Use two browser instances or two browser contexts.
+- A device syncs only after login, and only when `/api/status` says `"sharedHistory":true`; a page that was open before the server switched it on syncs after a reload.
+- Pulls run every 15 s and only while the page is visible; a page in the background pulls when it comes back to the front.
+- Each device's first sync writes a file to `data/shared-history/snapshots/`. Deleting `store.json` does not clear history: every device seeds it again from its own data (and writes another snapshot).
+- 18+ checks: count rows and compare totals; never print titles or open covers, and hide images before screenshots.

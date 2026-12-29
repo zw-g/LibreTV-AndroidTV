@@ -21,7 +21,8 @@ What this fork adds to upstream LibreSpark/LibreTV 2.19.7 (in the TV app; a comp
 upstream pages): Douban browsing with filters on the home page, a remote keyboard with pinyin-initial
 search, one OK from a result to playback on the fastest line (lines raced, automatic failover, resume where
 you left off), a full-screen remote player, a server-side live-TV library (merged, classified and
-stream-tested, with search and favourites on the TV), and an opt-in 18+ zone. Details: README.md.
+stream-tested, with search and favourites on the TV), one watch history shared by every TV and browser logged
+into the server, and an opt-in 18+ zone. Details: README.md.
 
 ## Ask the owner first, in one message
 
@@ -148,9 +149,10 @@ long-press the remote's Menu key in the app, or pick 更换服务器 on its conn
 
 - **One address for good.** The TV stores `http://<ip>:8080/`, and its login, watch history and favourites
   belong to that address: if the server's IP changes, the TV can't connect, and re-pointing it starts all of
-  them over. Give the server a DHCP reservation in the router, or use Ethernet. On a Mac on Wi-Fi also turn off
-  System Settings → Wi-Fi → (i) next to the home network → *Private Wi-Fi address*, or the Mac can come back
-  with a new random MAC and a new IP.
+  them over (with shared watch history on, history and favourites come back from the server after the new
+  login; settings don't). Give the server a DHCP reservation in the router, or use Ethernet. On a Mac on
+  Wi-Fi also turn off System Settings → Wi-Fi → (i) next to the home network → *Private Wi-Fi address*, or
+  the Mac can come back with a new random MAC and a new IP.
 - **No sleep.** macOS: System Settings → Energy (laptops: Battery → Options) → prevent automatic sleeping when
   the display is off, or `sudo pmset -a sleep 0`. Windows: Power → Sleep: Never.
 - **Start at boot** instead of `./start.sh` (use one or the other, not both):
@@ -208,6 +210,30 @@ channel, ←→ change line, long OK adds a favourite.
 18+ 专区. A 🔞 button then appears next to the TV's search button. Every visit asks for the password on a number
 pad; the unlock ends after 30 minutes or when the app closes; nothing is written to watch history. It shows only
 the sites marked `[18+]` in sources.txt, and those never appear in normal search.
+
+## Shared watch history
+
+Every TV and browser logged into this server shares one watch history: the 观看历史 list (one row per title:
+episode, line, position), resume points per title and episode (so another TV resumes at the same spot even on a
+different line), and live TV ★ 收藏 and 最近看. Each device keeps its own settings, search history, last live
+channel, remembered live lines and quality preference. Nothing watched in the 18+ zone, and no progress on a
+`[18+]` site, is shared: it stays on that device.
+
+- **On by default.** To turn it off, add `SHARED_HISTORY=0` to `.env` and restart the server; devices then keep
+  their own history as before. When it is turned back on, each device merges its local history again.
+- **First sync.** Before a device first applies anything from the server, it uploads its existing local history,
+  which the server saves as one JSON file per device in `data/shared-history/snapshots/`. Nothing deletes these
+  files: they are the backup of each TV's old history. Then every device's history is merged: one row per
+  title, the newest wins, 100 rows at most.
+- **Where the data is.** `data/shared-history/store.json` is the shared copy, written atomically (temporary file,
+  then rename). To back up, copy the `data/shared-history/` folder, also while the server runs.
+- **Reset.** 观看历史 → 清空 on any one device clears history and resume points on every device (live favourites
+  stay). Deleting `store.json` clears nothing: each device merges its local history back on its next sync.
+- **Deletes stick.** A device that was off or offline while an entry was deleted or cleared does not bring it back.
+  Delete records are kept 180 days; a device that comes back after longer takes the server's list as it is.
+- **Server down.** The TV plays and records as before, and uploads its changes when the server is back.
+- **Traffic.** While playing, one small upload every 12 s plus one on pause, episode change and leaving the
+  player; a small pull every 15 s while the app is in front, none while it is in the background.
 
 ## Troubleshooting
 
