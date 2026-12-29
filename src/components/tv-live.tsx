@@ -228,10 +228,15 @@ export function TvLive() {
   const [recentIds, setRecentIds] = useState<string[]>(() => readStrings(RECENT_KEY));
   const lineMem = useRef<Record<string, string>>(readJson<Record<string, string>>(LINE_KEY, {}));
   const favSet = useMemo(() => new Set(favIds), [favIds]);
-  // 收藏和最近看各设备共用（共享观看历史）：别的电视改了，这里跟着变
+  /** 频道列表里现在停在哪个台（给下面的同步事件用：列表变了焦点跟着这个台走） */
+  const focusInfo = useRef<{ browse: string; id?: string }>({ browse: '' });
+  const keepFocusOn = useRef<string | null>(null);
+  // 收藏和最近看各设备共用（共享观看历史）：别的电视改了，这里跟着变；正开着这个列表时，焦点留在原来那个台上
   useEffect(() => {
     const onSync = (e: Event) => {
       const changed = (e as CustomEvent<{ f?: boolean; r?: boolean }>).detail;
+      const f = focusInfo.current;
+      if (f.id && ((changed?.f && f.browse === 'fav') || (changed?.r && f.browse === 'recent'))) keepFocusOn.current = f.id;
       if (changed?.f) setFavIds(readStrings(FAV_KEY));
       if (changed?.r) setRecentIds(readStrings(RECENT_KEY));
     };
@@ -424,6 +429,19 @@ export function TvLive() {
 
   const browseList = listFor(browse);
   const zapList = current ? listFor(current.group) : [];
+  useEffect(() => {
+    focusInfo.current = { browse, id: lf.col === 'ch' ? browseList[lf.i]?.id : undefined };
+  });
+  // 别的电视改了收藏 / 最近看、这台正开着那个列表：列表重排后焦点找回原来的台（台没了就停在原位置附近）
+  useEffect(() => {
+    const id = keepFocusOn.current;
+    if (!id) return;
+    keepFocusOn.current = null;
+    const i = browseList.findIndex((c) => c.id === id);
+    setLf((cur) =>
+      cur.col !== 'ch' ? cur : i >= 0 ? { ...cur, i } : { col: 'ch', i: Math.max(0, Math.min(cur.i, browseList.length - 1)), act: false }
+    );
+  }, [browseList]);
 
   const switchTo = useCallback(
     (ch: LiveCatalogChannel, group: string) => {
