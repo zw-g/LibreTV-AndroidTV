@@ -566,6 +566,8 @@ function maxRev(map: Record<string, StoreRecord>): number {
 /**
  * 设备拉取：since 之后的改动（按 rev 排好）。
  * since 为 0、数据身份（epoch）不对、since 比现在还大（服务端数据被重置）、或早于墓碑清理范围：给完整列表。
+ * 比 since 新的那次清空也带上：增量里一直带；完整列表只在设备说了同一个数据身份时带（它的 since 才是这份数据里的
+ * 位置——入场时服务端还是空的、一直是 0，或者落后到墓碑清理范围之外），首次同步的回执不带。
  * lists：这次请求里有收藏 / 最近看的改动，回执时把整份带上（设备据此对齐）。
  */
 export function pull(store: Store, since: number, epoch?: string, lists = false): Pull {
@@ -580,7 +582,9 @@ export function pull(store: Store, since: number, epoch?: string, lists = false)
   }
   records.sort((a, b) => a.rev - b.rev);
   const out: Pull = { epoch: store.epoch, rev: store.rev, full, records };
-  if (!full && store.clear && store.clear.rev > since) out.clear = { rev: store.clear.rev, by: store.clear.by };
+  if (store.clear && store.clear.rev > since && (!full || (epoch !== undefined && epoch === store.epoch))) {
+    out.clear = { rev: store.clear.rev, by: store.clear.by };
+  }
   if (full || lists || maxRev(store.f) > since) {
     out.fav = Object.entries(store.f)
       .filter(([, r]) => !r.del)
@@ -737,6 +741,8 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
   };
 
   if (remote.full) {
+    // 完整列表里也可能带着别的设备的清空（比这台上次拉取新）：和增量里的清空一样，按线路记的进度也删（见 sync-engine）
+    cleared = !!remote.clear && remote.clear.by !== me;
     const serverH = new Map<string, PullRecord>();
     const serverP: TitleProgressMap = {};
     for (const rec of remote.records) {
@@ -747,7 +753,10 @@ export function planApply(local: LocalData, remote: Pull, opts: ApplyOptions): A
     for (const r of [...rows.values()]) {
       const k = historyKey(r.title);
       if (isPending('h', k) || serverH.has(k)) continue;
-      if (syncOwns(r)) rows.delete(r.id);
+      if (!syncOwns(r)) continue;
+      rows.delete(r.id);
+      // 单删的（不是清空）按线路记的进度留着，和增量里一样
+      if (cleared) progressOf.push(r.id);
     }
     for (const [k, rec] of serverH) if (!isPending('h', k) && rec.v && !Array.isArray(rec.v)) putRecord(k, rec.v, rec.ts);
     const next: TitleProgressMap = {};
