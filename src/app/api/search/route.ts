@@ -249,6 +249,9 @@ export async function POST(req: Request) {
         }
       };
 
+      // 没问的 18+ 源各推一条空结果。还在跑 4540e2d 页面的设备不认 skipped：它把这条当成成功，清掉那台设备上
+      // 这个源的自动停用，直到页面重新加载。只会是那台设备勾着的 18+ 站（旧版 key 移位时勾上的，或者勾着以后
+      // 片源文件里才加了 [18+] 的）；新页面不发 18+ 站，它的 recordSourceHealth 也跳过 skipped
       for (const o of skippedOutcomes) send({ type: 'source', ...o });
       // 逐源结算即推送；outcomes 按下标回填保证聚合顺序稳定
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);

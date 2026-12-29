@@ -19,6 +19,7 @@
 # 删行、注释掉、加行、换顺序，设备上勾的采集站都不会跑到别的站上：服务器按网址给采集站编号（data/source-keys.json）。
 # Removing, commenting out, adding or reordering lines keeps every device's ticks on the same sites: the server
 # numbers the video sites by address in data/source-keys.json.
+# 同一个网址写了两行，后面那行不算：[18+] 要标在第一行。An address on two lines counts once (the first line).
 #
 # 本项目不附带、也不推荐任何片源。This project ships and recommends no content sources.
 

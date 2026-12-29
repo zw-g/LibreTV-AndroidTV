@@ -316,12 +316,18 @@ as `env_12`. The server gives every site address a number of its own and keeps i
   before you edit it: an edit made before that first start is numbered as it stands.
 - **After that** a known address keeps its number whatever happens to the other lines; a new address gets a number
   never used before; a removed address keeps its number, so the site comes back with its old ticks, and a number
-  never names another site. The same address written twice counts as one site.
+  never names another site. An address written on two lines counts once: the later line is ignored, so a `[18+]`
+  mark goes on its first line.
 - **18+**: with 成人内容过滤 on, the normal search (the search page, the TV's line race, 切换资源) never asks a site
-  marked `[18+]`, whatever is ticked, and a ticked site that gets `[18+]` in the file is unticked. The 18+ zone works
-  as before.
-- **A file the server cannot read** (damaged, no permission): it serves the sites numbered by position, logs one
-  warning and leaves the file as it is. **Cannot write**: it keeps the numbers in memory and logs one warning.
+  marked `[18+]`, whatever is ticked. A ticked site that later gets `[18+]` stays ticked, but is not searched while
+  the filter is on. The 18+ zone works as before.
+- **A file the server cannot read** (damaged, wrong owner or permissions): the server still serves the sites, but
+  numbered by position for that run, logs one warning (it names `source-keys.json`) and leaves the file as it is.
+  After any removal or move of a line, ticks, pauses, line-quality notes and per-line resume points then belong to
+  other sites for that run, and what a device writes during it (a pause, a quality note, a resume point) stays under
+  those keys. **Cannot write**: it keeps the numbers in memory for that run, but if the file was never written, every
+  start numbers by position, as before this version. So when the log shows that warning, fix the file (its owner and
+  permissions, or put back a backup) before you edit sources.txt.
 - **Deleting `data/source-keys.json`** makes the next start number the sites by their current positions again. If
   lines were removed or moved since the file was first written, the sites below them change keys once: ticks, pauses
   and per-line resume points then belong to other sites (history rows still open by address, and sites marked

@@ -9,7 +9,8 @@ type ParsedSite = Omit<SourceConfig, 'key'> & { position: number };
  * 部署者通过 DEFAULT_SOURCES 环境变量预置的采集站（片源文件经 parse-sources.js 转成它）。
  * 格式为 JSON 数组：[{"name":"源名","url":"https://.../api.php/provide/vod","detail":"https://...","isAdult":false}]
  * 解析失败时告警并整体忽略，不影响站点运行。
- * 同一个地址写了几次只算一个站（用第一次的名字和详情页；任何一次标了 18+ 就是 18+）。
+ * 同一个地址写了几次只算一个站（用第一次的名字和详情页；任何一次标了 18+ 就是 18+）。这只管手写的 DEFAULT_SOURCES：
+ * 片源文件经 parse-sources.js 时，同一个地址后面的行直接不要了，所以片源文件里 [18+] 要标在这个地址的第一行。
  */
 function parseEnvSites(): { sites: ParsedSite[]; total: number } {
   const raw = process.env.DEFAULT_SOURCES;
