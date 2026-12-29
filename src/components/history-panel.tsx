@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Link from 'next/link';
 import { Drawer } from './drawer';
@@ -29,6 +29,14 @@ import { syncEnabled } from '@/lib/sync-queue';
 
 /** 未搜索时列表默认展示的条数（DB 实存 MAX_HISTORY 条，其余靠搜索查阅） */
 const VISIBLE_LIMIT = 50;
+/** 删掉一条后「撤销」留多久（和提示条一样长） */
+const UNDO_MS = 6000;
+
+/** 刚删掉的一条：列表里它原来的位置换成「已删除 · 撤销」（电视遥控器能直接按到，提示条在抽屉外面按不到） */
+interface Undo {
+  item: HistoryEntry;
+  seq: number;
+}
 
 export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   // 全量读取（上限即 DB 淘汰上限）：默认只渲染最近若干条，搜索时覆盖更早的记录
@@ -39,6 +47,72 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   const { toast } = useToast();
   const [confirmClear, setConfirmClear] = useState(false);
   const [query, setQuery] = useState('');
+  const [undo, setUndo] = useState<Undo | null>(null);
+  /** 恢复之后把焦点放回这一条 */
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const undoSeq = useRef(0);
+  const listRef = useRef<HTMLUListElement>(null);
+
+  const restore = useCallback(
+    (u: Undo) => {
+      // 提示条和列表里各有一个「撤销」：只恢复一次
+      if (undoSeq.current !== u.seq) return;
+      undoSeq.current += 1;
+      setUndo(null);
+      const item = u.item;
+      void upsertHistory({
+        sourceKey: item.sourceKey,
+        sourceUrl: item.sourceUrl,
+        vodId: item.vodId,
+        title: item.title,
+        pic: item.pic,
+        episodeIndex: item.episodeIndex,
+        totalEpisodes: item.totalEpisodes,
+        playbackPosition: item.playbackPosition,
+        duration: item.duration,
+        timestamp: item.timestamp,
+      }).then(() => {
+        setFocusId(item.id);
+        toast('已恢复', 'success');
+      });
+    },
+    [toast]
+  );
+
+  const onRemoved = useCallback(
+    (item: HistoryEntry) => {
+      undoSeq.current += 1;
+      const u: Undo = { item, seq: undoSeq.current };
+      setUndo(u);
+      // 轻操作：给撤销窗口，恢复时写回原记录
+      toast('已删除该记录', 'info', { duration: UNDO_MS, action: { label: '撤销', onClick: () => restore(u) } });
+    },
+    [toast, restore]
+  );
+
+  // 撤销窗口到点：「已删除」这一行消失；焦点在它上面时交给同一位置的下一条（遥控器不会失去焦点）
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => {
+      const list = listRef.current;
+      const btn = list?.querySelector<HTMLElement>('[data-undo-row] button');
+      const hadFocus = !!btn && document.activeElement === btn;
+      const at = hadFocus && list ? [...list.children].findIndex((li) => li.hasAttribute('data-undo-row')) : -1;
+      setUndo((cur) => (cur?.seq === undo.seq ? null : cur));
+      if (hadFocus && list) {
+        requestAnimationFrame(() => {
+          const links = list.querySelectorAll<HTMLElement>(':scope > li > a');
+          (links[Math.min(at, links.length - 1)] ?? links[links.length - 1])?.focus();
+        });
+      }
+    }, UNDO_MS);
+    return () => clearTimeout(t);
+  }, [undo]);
+
+  // 关闭面板：撤销窗口一起收起
+  useEffect(() => {
+    if (!open) setUndo(null);
+  }, [open]);
 
   // 关闭后重置搜索词：下次打开回到完整列表，不残留上次的过滤状态
   useEffect(() => {
@@ -100,9 +174,9 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
     >
       {!history ? (
         <LoadingState />
-      ) : total === 0 ? (
+      ) : total === 0 && !undo ? (
         <EmptyState variant="plain" title="暂无观看记录" />
-      ) : visible.length === 0 ? (
+      ) : visible.length === 0 && !undo ? (
         <EmptyState variant="plain" title={`没有匹配「${query.trim()}」的观看记录`} />
       ) : (
         <>
@@ -111,10 +185,20 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
               共 {total} 条记录，仅显示最近 {VISIBLE_LIMIT} 条，可用上方搜索查找更早的记录
             </p>
           )}
-          <ul className="space-y-2">
-            {visible.map((item) => (
-              <HistoryItem key={`${item.sourceKey}_${item.vodId}`} item={item} />
-            ))}
+          <ul className="space-y-2" ref={listRef}>
+            {withUndo(visible, undo).map((x) =>
+              'undo' in x ? (
+                <UndoRow key={`undo-${x.undo.seq}`} title={x.undo.item.title} onUndo={() => restore(x.undo)} />
+              ) : (
+                <HistoryItem
+                  key={`${x.sourceKey}_${x.vodId}`}
+                  item={x}
+                  onRemoved={onRemoved}
+                  focusLink={focusId === x.id}
+                  onFocused={() => setFocusId(null)}
+                />
+              )
+            )}
           </ul>
         </>
       )}
@@ -127,7 +211,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
         message={
           history
             ? `将删除 ${history.length} 条观看记录${
-                syncEnabled() === true ? '，登录这台服务器的其他设备上也会一起清空' : ''
+                syncEnabled() === true ? '，其他电视和电脑上也会一起清空' : ''
               }，此操作不可撤销。`
             : undefined
         }
@@ -142,15 +226,56 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
-function HistoryItem({ item }: { item: HistoryEntry }) {
+/** 列表里插上「已删除 · 撤销」那一行：放在删掉的那条原来的位置（按时间排的） */
+function withUndo(list: HistoryEntry[], undo: Undo | null): Array<HistoryEntry | { undo: Undo }> {
+  if (!undo) return list;
+  const out: Array<HistoryEntry | { undo: Undo }> = list.filter((h) => h.id !== undo.item.id);
+  const at = out.findIndex((h) => 'timestamp' in h && h.timestamp < undo.item.timestamp);
+  out.splice(at < 0 ? out.length : at, 0, { undo });
+  return out;
+}
+
+function UndoRow({ title, onUndo }: { title: string; onUndo: () => void }) {
+  return (
+    <li data-undo-row className="flex items-center gap-3 rounded-lg p-3 bg-chip text-sm text-faint">
+      <span className="min-w-0 flex-1 truncate">已删除「{title}」</span>
+      <button
+        type="button"
+        autoFocus
+        className="shrink-0 px-3 py-1.5 rounded-md bg-accent text-white font-medium hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent/60"
+        onClick={onUndo}
+      >
+        撤销
+      </button>
+    </li>
+  );
+}
+
+function HistoryItem({
+  item,
+  onRemoved,
+  focusLink,
+  onFocused,
+}: {
+  item: HistoryEntry;
+  onRemoved: (item: HistoryEntry) => void;
+  focusLink: boolean;
+  onFocused: () => void;
+}) {
   // 精确订阅：整份 useAppStore() 会让每条历史在任意 store 变化（搜索健康度、测活写回等）时重渲染
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
-  const { toast } = useToast();
   const [imgFailed, setImgFailed] = useState(false);
-  const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+  // 这台设备没有这条记录的源（共享过来的、别的设备上的源）：按记录里的源地址打开
+  const source = resolveSource({ customAPIs, envSources }, item.sourceKey, { url: item.sourceUrl });
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (!focusLink) return;
+    linkRef.current?.focus();
+    onFocused();
+  }, [focusLink, onFocused]);
 
   const hasPercent =
     item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
@@ -166,33 +291,13 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
   });
 
   const remove = () => {
-    void removeHistory(item.sourceKey, item.vodId).then(() => {
-      // 轻操作：给撤销窗口，恢复时写回原记录
-      toast('已删除该记录', 'info', {
-        action: {
-          label: '撤销',
-          onClick: () => {
-            void upsertHistory({
-              sourceKey: item.sourceKey,
-              sourceUrl: item.sourceUrl,
-              vodId: item.vodId,
-              title: item.title,
-              pic: item.pic,
-              episodeIndex: item.episodeIndex,
-              totalEpisodes: item.totalEpisodes,
-              playbackPosition: item.playbackPosition,
-              duration: item.duration,
-              timestamp: item.timestamp,
-            }).then(() => toast('已恢复', 'success'));
-          },
-        },
-      });
-    });
+    void removeHistory(item.sourceKey, item.vodId).then(() => onRemoved(item));
   };
 
   return (
     <li className="relative group">
       <Link
+        ref={linkRef}
         href={href}
         onClick={() => {
           // 点击即同步一次时间戳，置顶最近观看
