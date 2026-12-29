@@ -39,6 +39,11 @@ export const ATTRIBUTE_SLACK_MS = 15 * 60_000;
 /** 一次请求最多处理多少条改动 / 首次同步每类最多多少条 */
 export const MAX_OPS = 500;
 export const MAX_SEED = 2000;
+/** 设备改动序号的上限（每次改动加一：一天几万次也要几百年才到） */
+export const MAX_SEQ = 2 ** 31 - 1;
+/** 设备时钟在这个范围外就不信（不拿它换算时间） */
+const SANE_CLOCK_MIN = Date.UTC(2000, 0, 1);
+const SANE_CLOCK_MAX = Date.UTC(2100, 0, 1);
 
 export type Kind = 'h' | 'p' | 'f' | 'r';
 
@@ -335,7 +340,7 @@ function applyOp(store: Store, device: string, op: SyncOp, ts: number, now: numb
   if (kind !== 'h' && kind !== 'p' && kind !== 'f' && kind !== 'r') return { verdict: 'invalid' };
   const base = typeof op.base === 'number' && Number.isFinite(op.base) ? op.base : 0;
 
-  if (op.del) {
+  if (op.del === true) {
     const key = kind === 'h' ? cleanHistoryKey(op.k) : kind === 'p' ? (splitProgressKey(op.k) ? op.k : null) : kind === 'f' ? cleanChannelId(op.k) : null;
     if (!key) return { verdict: 'invalid' };
     store.rev += 1;
@@ -462,7 +467,7 @@ function toPull(kind: 'h' | 'p', k: string, rec: StoreRecord): PullRecord {
 /** 观看记录 / 进度改动落在哪个键上（其他种类不用） */
 function recordKey(op: SyncOp): string | null {
   if (op.kind === 'h') {
-    if (op.del) return cleanHistoryKey(op.k);
+    if (op.del === true) return cleanHistoryKey(op.k);
     const v = cleanHistoryValue(op.v);
     return v ? historyKey(v.title) : null;
   }
@@ -478,7 +483,8 @@ export function applyBatch(
 ): BatchResult {
   const now = ctx.now;
   const device = batch.device;
-  const skew = typeof batch.now === 'number' && Number.isFinite(batch.now) && batch.now > 0 ? now - batch.now : 0;
+  const clockOk = typeof batch.now === 'number' && Number.isFinite(batch.now) && batch.now > SANE_CLOCK_MIN && batch.now < SANE_CLOCK_MAX;
+  const skew = clockOk ? now - batch.now : 0;
   const at = (ts: unknown) => {
     const t = typeof ts === 'number' && Number.isFinite(ts) ? ts + skew : now;
     return Math.max(0, Math.min(now, Math.round(t)));
@@ -496,6 +502,11 @@ export function applyBatch(
   const seen = devices[device]?.seq ?? 0;
   let maxSeq = seen;
   for (const op of ops) {
+    if (!Number.isSafeInteger(op.seq) || op.seq < 1 || op.seq > MAX_SEQ) {
+      // 序号不像真的（坏掉的客户端）：不收，也不记——否则服务端会把这台设备以后的改动都当成重发的
+      result.acks[op.seq] = false;
+      continue;
+    }
     if (op.seq <= seen) {
       // 处理过的（回执丢了又发了一遍）：不再执行，回给它这个键现在的样子
       result.acks[op.seq] = true;

@@ -360,6 +360,32 @@ describe('18+ never reaches the store', () => {
   });
 });
 
+describe('a broken client cannot do more than a working one (N4)', () => {
+  it("a del that is not exactly true does not delete", () => {
+    const s = emptyStore('e1');
+    send(s, 'A', [hOp('繁花', 0, T0 - MIN)]);
+    const res = send(s, 'B', [{ kind: 'h', k: historyKey('繁花'), del: 'false' as unknown as boolean, base: 1, ts: T0, seq: 1 }]);
+    expect(res.acks).toEqual({ 1: false });
+    expect(s.h[historyKey('繁花')].del).toBeUndefined();
+  });
+
+  it('a change number out of range is refused and does not make the server skip the device\'s later changes', () => {
+    const s = emptyStore('e1');
+    const big = send(s, 'C', [{ kind: 'f', k: 'zh:cctv-1', base: 0, ts: T0, seq: 1e15 }]);
+    expect(big.acks).toEqual({ 1e15: false });
+    const later = send(s, 'C', [{ kind: 'f', k: 'zh:cctv-5', base: 0, ts: T0, seq: 7 }]);
+    expect(later.acks).toEqual({ 7: true });
+    expect(Object.keys(s.f)).toEqual(['zh:cctv-5']);
+  });
+
+  it('a device clock that is absurd is not used to shift times (the seed is kept)', () => {
+    const s = emptyStore('e1');
+    send(s, 'D', [], { deviceNow: 1e15, seed: { h: [{ k: historyKey('狂飙'), v: hv('狂飙'), ts: T0 - MIN }], p: [], f: [], r: [] } });
+    expect(Object.keys(s.h)).toEqual([historyKey('狂飙')]);
+    expect(s.h[historyKey('狂飙')].ts).toBe(T0 - MIN);
+  });
+});
+
 describe('tombstone pruning', () => {
   it('prunes old tombstones; a device behind the pruned range gets the full list and its stale changes are refused', () => {
     const s = emptyStore('e1');

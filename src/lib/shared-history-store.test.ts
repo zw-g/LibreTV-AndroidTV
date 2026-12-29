@@ -160,6 +160,33 @@ describe('shared history store on disk', () => {
   });
 });
 
+describe('the route reads at most 4 MB of a request body (N4)', () => {
+  it('stops reading a body sent without a length once it passes 4 MB', async () => {
+    process.env.PASSWORD = '246810';
+    const { signSession } = await import('./auth');
+    const route = await import('@/app/api/sync/route');
+    let pulled = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(32);
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled += 1;
+        if (pulled > 10) c.close();
+        else c.enqueue(chunk);
+      },
+    });
+    const req = new Request('http://127.0.0.1/api/sync', {
+      method: 'POST',
+      headers: { cookie: `ltv_session=${signSession().token}` },
+      body,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+    const res = await route.POST(req);
+    delete process.env.PASSWORD;
+    expect(res.status).toBe(413);
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+});
+
 describe('a store that cannot be read, or was put back from a backup (S1)', () => {
   const storeFile = () => path.join(dir, 'shared-history', 'store.json');
   const restart = async () => {
