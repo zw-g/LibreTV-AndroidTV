@@ -33,6 +33,9 @@ const VISIBLE_LIMIT = 50;
 /** 删掉一条后「撤销」留多久（和提示条一样长） */
 const UNDO_MS = 6000;
 
+/** 电视壳（WebView 的 UA 带 LibreTV-TV；外壳注入 tv.js 后 <html> 还有 tv 类） */
+const onTv = () => typeof window !== 'undefined' && (/LibreTV-TV/.test(navigator.userAgent) || document.documentElement.classList.contains('tv'));
+
 /** 刚删掉的一条：列表里它原来的位置换成「已删除 · 撤销」（电视遥控器能直接按到，提示条在抽屉外面按不到） */
 interface Undo {
   item: HistoryEntry;
@@ -85,8 +88,9 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
     (item: HistoryEntry) => {
       const u: Undo = { item, seq: tickets.current.issue() };
       setUndo(u);
-      // 轻操作：给撤销窗口，恢复时写回原记录
-      toast('已删除该记录', 'info', { duration: UNDO_MS, action: { label: '撤销', onClick: () => restore(u) } });
+      // 轻操作：给撤销窗口，恢复时写回原记录。电视上不弹提示条：它盖住抽屉的标题，上面的「撤销」遥控器也按不到
+      // （列表里原地的「已删除 · 撤销」就是遥控器的路）
+      if (!onTv()) toast('已删除该记录', 'info', { duration: UNDO_MS, action: { label: '撤销', onClick: () => restore(u) } });
     },
     [toast, restore]
   );
